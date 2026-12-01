@@ -1926,8 +1926,10 @@ define([], function () {
         .trim()
         .toLowerCase();
       let matches = 0;
+      let total = 0;
       $field.find('.nsd-table-rows .nsd-table-row').each(function () {
         const $row = self.$(this);
+        total += 1;
         const isMatch = query === '' || self._tableRowSearchText($row).indexOf(query) !== -1;
         if (isMatch) matches += 1;
         // The row being edited stays visible, so it is never marked filtered.
@@ -1935,7 +1937,9 @@ define([], function () {
         $row.toggleClass('nsd-row-filtered', isFiltered);
         $row.css('display', isFiltered ? 'none' : '');
       });
-      $field.find('.nsd-table-no-matches').toggle(query !== '' && matches === 0);
+      // An empty table already shows "No records available.", so only add the
+      // "No matches" line when there are rows and none of them match.
+      $field.find('.nsd-table-no-matches').toggle(query !== '' && total > 0 && matches === 0);
     }
     this._syncTableSelectAll($field);
   };
