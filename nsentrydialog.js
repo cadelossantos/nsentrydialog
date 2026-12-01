@@ -230,7 +230,7 @@ define([], function () {
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
     .nsd-table-cell.nsd-table-select-cell { flex: 0 0 34px; padding: 0; display: flex; align-items: center; justify-content: center; }
     .nsd-table-select-all, .nsd-table-row-select { margin: 0; cursor: pointer; }
-    .nsd-table-search { width: 200px; display: block; margin: 8px 8px 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
+    .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
     .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
@@ -763,9 +763,11 @@ define([], function () {
       $input.val(parsed === '' ? '' : self._formatTime(parsed, field));
     });
 
-    // Table search (literal `search: true`): filter the rows on every keystroke.
+    // Table search (literal `search: true`): filter the rows on every keystroke. The
+    // input is a sibling BEFORE the bordered table container, so the field is resolved
+    // forward from it.
     this._$editor.on(`input${this.ns}`, '.nsd-table-search', function () {
-      const $field = self.$(this).closest('.nsd-table-field');
+      const $field = self.$(this).nextAll('.nsd-table-field').first();
       if (!$field.length) return;
       if (!self._tableModes(self._getLayoutField($field.attr('data-field-name'))).search) return;
       self._applyTableFilter($field);
@@ -1218,11 +1220,6 @@ define([], function () {
         const isInlineTable = this._hasInlineColumn(tableMode, tableCols);
         const tableClass = `nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}${isInlineTable ? ' nsd-table-inline' : ''}`;
         let tableHtml = `<div class="${tableClass}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
-        // The search box sits above the scroll container (so it survives every
-        // row rebuild) and is never filtered itself.
-        if (tableMode.search) {
-          tableHtml += `<input type="text" class="nsd-table-search" placeholder="Search..." autocomplete="off">`;
-        }
         const scrollMinCss = field.minHeight != null ? `min-height:${Number(field.minHeight)}px;` : '';
         const scrollMaxCss = field.maxHeight != null ? `max-height:${Number(field.maxHeight)}px;overflow-y:auto;` : '';
         const scrollStyle = scrollMinCss || scrollMaxCss ? ` style="${scrollMinCss}${scrollMaxCss}"` : '';
@@ -1283,6 +1280,12 @@ define([], function () {
           tableHtml += `<div class="nsd-table-add-row">+ Add row</div>`;
         }
         tableHtml += `</div>`;
+        // The search box is a SIBLING placed just before the bordered table container
+        // (inside the field's label wrapper), so it sits above the table and survives
+        // every row rebuild. Tables without `search` emit exactly the previous markup.
+        if (tableMode.search) {
+          fieldHtml += `<input type="text" class="nsd-table-search" placeholder="Search..." autocomplete="off">`;
+        }
         fieldHtml += tableHtml;
       } else {
         if (isReadonly) {
@@ -1449,7 +1452,7 @@ define([], function () {
           $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', 'none').css('opacity', '0.6');
         else $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', '').css('opacity', '');
         // The table search box is always usable, whatever the table's props.
-        $wrapper.find('.nsd-table-search').css('pointer-events', '').css('opacity', '');
+        self._tableSearchInput($fieldEl).css('pointer-events', '').css('opacity', '');
         const $label = $wrapper.find('.nsd-editor-label');
         if ($label.length) {
           const required = self._resolveProp(field.required, ctx) === true;
@@ -1895,6 +1898,16 @@ define([], function () {
   };
 
   /**
+   * A rendered table field's search input. The input is a sibling placed just before the
+   * bordered container (both live in the field's label wrapper), so it is never found
+   * inside `.nsd-table-field` - this is the one place that knows the relationship.
+   */
+  EntryDialog.prototype._tableSearchInput = function ($field) {
+    if (!$field || !$field.length) return this.$();
+    return $field.prev('.nsd-table-search');
+  };
+
+  /**
    * Apply the table's search query to its rows. A non-matching row is marked
    * `nsd-row-filtered` and hidden - never removed, so Save, dispatch and the row
    * indices keep working - except the row currently being edited. Matching is
@@ -1905,7 +1918,7 @@ define([], function () {
   EntryDialog.prototype._applyTableFilter = function ($field) {
     if (!$field || !$field.length) return;
     const mode = this._tableModes(this._getLayoutField($field.attr('data-field-name')));
-    const $query = $field.find('.nsd-table-search').first();
+    const $query = this._tableSearchInput($field);
     if (mode.search && $query.length) {
       const self = this;
       const query = String($query.val() == null ? '' : $query.val())
