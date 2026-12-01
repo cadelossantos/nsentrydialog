@@ -39,6 +39,7 @@
     <button id="selectableBtn">Open (Selectable rows)</button>
     <button id="inlineBtn" class="secondary">Open (Readonly table, inline columns)</button>
     <button id="searchBtn" class="secondary">Open (Search on editable table)</button>
+    <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
   </div>
   <div class="status" id="status">(not opened yet)</div>
 
@@ -678,12 +679,146 @@
 	      openDemo(layout, data);
       }
 
+      // ---- Demo: inline edge cases (dates, nested reloads, guarded callbacks) ----
+      function openEdge() {
+	      let edgeCount = 0;
+	      let otherCount = 0;
+	      const edgeLog = [];
+	      const logEdge = (ctx, entry) => {
+		      edgeLog.push(entry);
+		      ctx.setValue('edgeLog', edgeLog.join(' | '));
+	      };
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Inline edge cases',
+		      fields: [
+			      { name: 'edgeCount', label: 'edgeRows onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'otherCount', label: 'otherRows onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'edgeLog', label: 'Ordered log (last Text edit)', type: 'text', readonly: true, colspan: 1 },
+			      // Two-table reload from a column callback: the driver must fire once and neither
+			      // table may publish twice, or it runs again from the nested rebuild (C26).
+			      { name: 'doubleDriver', label: 'Driver (reloads BOTH tables)', type: 'select', colspan: 2, break: true,
+				      options: [ { id: 'a', text: 'Reload A' }, { id: 'b', text: 'Reload B' } ],
+				      onChange: (ctx) => {
+					      logEdge(ctx, '2 driver fired (reloads both tables)');
+					      ctx.reloadOptions('edgeQty');
+					      ctx.reloadOptions('otherCode');
+					      logEdge(ctx, '3 driver returned');
+				      } },
+			      // The hidden required column has no control, so only a cell-level write can empty
+			      // it (C28 on an inline table).
+			      { name: 'edgePoke', label: 'Hidden required value (row 1)', type: 'select', colspan: 1,
+				      options: [
+					      { id: 'clear', text: 'Clear it (Save blocks)' },
+					      { id: 'restore', text: 'Restore it (Save passes)' }
+				      ],
+				      onChange: (ctx) => ctx.setTableValue('edgeRows', 'hiddenReq', ctx.getValue('edgePoke') === 'clear' ? '' : 'H-02', 1) },
+
+			      { name: 'edgeRows', label: 'edgeRows (inline only: dates, nested reload, guarded callback)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code (static)', type: 'text', width: 95 },
+					      { name: 'hiddenReq', label: 'Hidden required (visible: false)', type: 'text', width: 120, visible: false, required: true },
+					      { name: 'when', label: 'When (live datetime: instant round-trips)', type: 'datetime', width: 215, readonly: false },
+					      { name: 'day', label: 'Day (live date: commits once, legacy day render)', type: 'date', width: 150, readonly: false },
+					      { name: 'edgeQty', label: 'Qty (live integer)', type: 'integer', width: 85, readonly: false },
+					      { name: 'dflt', label: 'Default (live, defaultValue 2)', type: 'integer', width: 95, readonly: false, defaultValue: 2 },
+					      { name: 'edgeText', label: 'Text (live; sets the two-table driver)', type: 'text', width: 210, readonly: false,
+						      onChange: (ctx) => {
+							      edgeLog.length = 0;
+							      logEdge(ctx, '1 callback start');
+							      ctx.setValue('doubleDriver', ctx.getValue('doubleDriver') === 'a' ? 'b' : 'a');
+							      logEdge(ctx, '4 callback returned');
+						      } },
+					      { name: 'edgeBoom', label: 'Boom (callback write fails the table validate)', type: 'text', width: 230, readonly: false,
+						      onChange: (ctx) => {
+							      edgeLog.length = 0;
+							      logEdge(ctx, 'B 1 callback write (rejected at publication)');
+							      ctx.setTableValue('edgeRows', 'edgeBoom', 'FAIL', ctx.rowIndex);
+						      } }
+				      ],
+				      // validateRow passes for every case here (qty stays <= 9); only the field gate
+				      // below rejects, i.e. after the column callback already ran (C15, C33).
+				      validateRow: (value) => value.edgeQty == null || value.edgeQty === '' || Number(value.edgeQty) <= 9,
+				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) => row.edgeBoom !== 'FAIL'),
+				      onChange: (ctx) => {
+					      edgeCount += 1;
+					      ctx.setValue('edgeCount', String(edgeCount));
+					      logEdge(ctx, '5 edgeRows onChange (' + edgeCount + ')');
+				      } },
+
+			      { name: 'otherRows', label: 'otherRows (readonly; the same driver reloads it)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'otherCode', label: 'Code', type: 'text', width: 130 },
+					      { name: 'otherQty', label: 'Qty', type: 'integer', width: 85 }
+				      ],
+				      onChange: (ctx) => {
+					      otherCount += 1;
+					      ctx.setValue('otherCount', String(otherCount));
+				      } },
+
+			      // The table is literally named 'null' (a string). jQuery's .data('field-name') hands
+			      // back null for it, so ctx.table must come from the raw attribute or this callback's
+			      // write is silently dropped (C27).
+			      { name: 'null', label: 'Table named "null" (write-back through ctx.table)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code (static)', type: 'text', width: 110 },
+					      { name: 'trigger', label: 'Trigger (live; writes Echo)', type: 'text', width: 190, readonly: false,
+						      onChange: (ctx) => ctx.setTableValue(ctx.table, 'echo', 'echo:' + String(ctx.value), ctx.rowIndex) },
+					      { name: 'echo', label: 'Echo (written via ctx.table)', type: 'text', width: 190, readonly: false }
+				      ] },
+
+			      // Hidden required column on a SELECTABLE table: only the returned (checked) rows
+			      // are validated, so the unchecked row that misses it does not block Save (C28).
+			      { name: 'selHidden', label: 'Selectable + hidden required column', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 120 },
+					      { name: 'hiddenReq', label: 'Hidden required (visible: false)', type: 'text', width: 120, visible: false, required: true },
+					      { name: 'note', label: 'Note', type: 'text', width: 220 }
+				      ] }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      edgeCount: '0',
+		      otherCount: '0',
+		      edgeLog: '(edit a Text cell)',
+		      doubleDriver: 'a',
+		      edgePoke: '',
+		      // E-02 stores no dflt, so its cell renders the column defaultValue 2 (C30).
+		      edgeRows: [
+			      { code: 'E-01', hiddenReq: 'H-01', when: '2026-12-02T15:00', day: '2026-12-02', edgeQty: 2, dflt: 7, edgeText: '', edgeBoom: '' },
+			      { code: 'E-02', hiddenReq: 'H-02', when: '2026-12-03T09:30', day: '2026-12-03', edgeQty: 3, edgeText: '', edgeBoom: '' },
+			      { code: 'E-03', hiddenReq: 'H-03', when: '2026-12-04T18:00', day: '2026-12-04', edgeQty: 1, dflt: 7, edgeText: '', edgeBoom: '' }
+		      ],
+		      otherRows: [
+			      { otherCode: 'O-01', otherQty: 1 },
+			      { otherCode: 'O-02', otherQty: 2 }
+		      ],
+		      null: [ { code: 'N-01', trigger: 't1', echo: '' } ],
+		      selHidden: [
+			      { code: 'S-01', hiddenReq: 'H-S1', note: 'checked row holds the hidden value', selected: true },
+			      { code: 'S-02', note: 'unchecked row is missing it' }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
       document.getElementById('selectableBtn').addEventListener('click', function () { openSelectable(); });
       document.getElementById('inlineBtn').addEventListener('click', function () { openInline(); });
       document.getElementById('searchBtn').addEventListener('click', function () { openSearch(); });
+      document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
     });
   </script>
 </body>

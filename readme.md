@@ -80,9 +80,9 @@ or a **`(ctx) => value`** resolver.
 | `key` | `string` | Table column data key (defaults to `name`). |
 | `defaultValue` | `value \| (ctx) => value` | Seed when no value. |
 | `options` | `array \| (ctx) => array` | `select` / `multi-select` / `checkbox-group`; also powers single-select **table columns** (`type: 'select'`). |
-| `visible` | `boolean \| (ctx) => boolean` | `false` => rendered **hidden**; the field is revealed when `visible` turns true. A hidden field never gates save. |
+| `visible` | `boolean \| (ctx) => boolean` | `false` => rendered **hidden**; the field is revealed when `visible` turns true. A hidden field never gates save - except a table column in an effective mode, which is still checked (see `### Table options`). |
 | `readonly` | `boolean \| (ctx) => boolean` | static `true` => static text; ctx `true` => dimmed. On a table, a **literal** `true` makes the table read-only, and any column declaring the **literal** `readonly: false` renders its cells as live controls that auto-commit (see `### Table options`); a resolver `readonly` and a `view` layout are unchanged. |
-| `required` | `boolean \| (ctx) => boolean` | resolved at runtime (respects `visible` / `readonly`); static `true` => label `*`; gates save. |
+| `required` | `boolean \| (ctx) => boolean` | resolved at runtime (respects `visible` / `readonly`); static `true` => label `*`; gates save. On a table in an effective mode the gate also covers a hidden (`visible: false`) column - its value comes from the committed row (see `### Table options`). |
 | `validate` | `(value, ctx) => boolean` | Acceptance gate; `false` => revert, no `onChange`. |
 | `onChange` | `(ctx) => void` | Effect after accepted change; can call `setValue` / `reloadOptions`. |
 | `checkboxLabel` | `string` | `checkbox` display text beside the box. |
@@ -129,18 +129,18 @@ dialog's lifetime, so the rendered controls, the handlers and Save always agree.
 A table that is **not** literally `readonly: true` opts into neither selection
 nor inline cells, and keeps the ordinary active-row interaction: click a row to
 activate it, OK / Cancel / Remove, `+ Add row` per `allowAdd`. That includes a
-table whose `readonly` is a **resolver**: whatever it returns, no checkbox column
-and no live cells appear, and a resolver returning `false` leaves the table fully
-interactive (a resolver returning `true` dims its fields, as before). A
-`view: true` layout is the same for selection and inline cells: static cells, no
-checkbox column, no live cells.
+table whose `readonly` is a **resolver**: whatever it returns, it gets no
+checkbox column and no always-live inline cells - a resolver returning `false`
+still gives the normal click-to-edit controls, and a resolver returning `true`
+dims the fields, as before. A `view: true` layout is the same for selection and
+inline cells: static cells, no checkbox column, no always-live cells.
 
 `search` is **independent of all of that**: any table declaring literal
 `search: true` gets the box - an interactive table, a resolver-readonly one, a
-table in a `view: true` layout. It is opted out by omitting the prop or by any
-value other than literal `true` (`search: false`, a resolver, ...), and the same
-holds for `selectable`: these props are read as literals only, so
-resolver-valued `selectable` / `search` and a resolver-valued `readonly` change
+table in a `view: true` layout. It is opted out by omitting the prop (`search`
+absent) or by any value other than literal `true` (`search: false`, a resolver,
+...), and the same holds for `selectable`: these props are read as literals only,
+so resolver-valued `selectable` / `search` and a resolver-valued `readonly` change
 nothing about the render or the interaction.
 
 **Selection (`selectable`).** A selectable table is add-free and its rows never
@@ -184,14 +184,19 @@ checkbox click), merged over that row's committed value, so static, hidden
 (`visible: false`) and unrendered columns keep their values. Enter commits a live
 text / number / date cell and leaves focus in that cell - the table's `onChange`
 still fires exactly once (a native `change` and the Enter fallback are
-idempotent). A live `date` / `datetime` column also commits **once per instant**:
-its committed value is an ISO string while the control reads back a `Date`, so
-the two events for the same instant are compared in the committed
-representation and the second one is a no-op - neither that column's `validate`
-nor its `onChange` runs twice. A live `textarea` keeps its normal Enter
-(newline) and commits on its `change`, i.e. on blur. Cells of a default
-interactive table are unaffected. The row is not re-rendered by the commit, so
-focus and an open dropdown survive.
+idempotent). Enter only commits when the control actually differs from what was
+rendered: an untouched cell - one still showing its committed value, or the
+column `defaultValue` the render put there - does nothing and dirties nothing,
+and an Enter that confirms an IME composition is ignored. A live `date` /
+`datetime` column commits **once per instant**: its committed value is a
+serialized instant while the control reads back a `Date`, so both events for the
+same moment are compared as that instant and the second one is a no-op - neither
+that column's `validate` nor its `onChange` runs twice. A live `datetime` cell
+also renders a stored instant in local time, so a rebuild shows the same moment
+it showed before. A live `textarea` keeps its normal Enter (newline) and commits
+on its `change`, i.e. on blur. Cells of a default interactive table are
+unaffected. The row is not re-rendered by the commit, so focus and an open
+dropdown survive.
 
 Order of an inline commit and its single publication:
 
@@ -204,7 +209,8 @@ Order of an inline commit and its single publication:
 5. one publication: field `validate` -> dialog dirty -> summary/dependents -> the
    table field's `onChange`, exactly once, after the callback returned. That
    publication stays inside the callback's gesture, so a field the callback
-   already wrote does not run its own `onChange` a second time.
+   already wrote does not run its own `onChange` a second time, and a
+   `reloadOptions` for another table publishes that table once as well.
 
 Two different rejections, at two different points of that order:
 
@@ -225,7 +231,11 @@ Two different rejections, at two different points of that order:
 must fill its required columns (a resolver-valued `required` included), a row with
 no values at all is dropped as a blank row without an alert, and on a selectable
 table only the returned (checked) rows are validated, so an unchecked row never
-blocks Save. A table that opts into nothing keeps the previous gate: only a
+blocks Save. A column's `required` gates Save **even when that column's `visible`
+is false**: the value comes from the committed row (a hidden column has no
+control), and it is checked for exactly the rows that will be returned - the
+checked rows of a selectable table, every non-empty row of a table that has an
+inline column. A table that opts into nothing keeps the previous gate: only a
 literal `required: true` column blocks Save.
 
 **Search.** `search: true` renders a search box above the table body; on every
