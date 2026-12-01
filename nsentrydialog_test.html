@@ -696,9 +696,12 @@
 			      { name: 'edgeCount', label: 'edgeRows onChange count', type: 'text', readonly: true, colspan: 1 },
 			      { name: 'otherCount', label: 'otherRows onChange count', type: 'text', readonly: true, colspan: 1 },
 			      { name: 'edgeLog', label: 'Ordered log (last Text edit)', type: 'text', readonly: true, colspan: 1 },
-			      // Two-table reload from a column callback: the driver must fire once and neither
-			      // table may publish twice, or it runs again from the nested rebuild (C26).
-			      { name: 'doubleDriver', label: 'Driver (reloads BOTH tables)', type: 'select', colspan: 2, break: true,
+			      // Two-table reload from a column callback. Expected log for one edgeText edit:
+			      // `1 callback start | 2 driver fired (reloads both tables) | 3 driver returned |
+			      // 4 callback returned | 5 edgeRows onChange (1)`. The driver must appear exactly
+			      // once even though the rows onChange writes it AGAIN after the reload (C26, C41),
+			      // and neither counter may jump by more than one.
+			      { name: 'doubleDriver', label: 'Driver (reloads BOTH tables)', type: 'select', colspan: 1, break: true,
 				      options: [ { id: 'a', text: 'Reload A' }, { id: 'b', text: 'Reload B' } ],
 				      onChange: (ctx) => {
 					      logEdge(ctx, '2 driver fired (reloads both tables)');
@@ -706,16 +709,26 @@
 					      ctx.reloadOptions('otherCode');
 					      logEdge(ctx, '3 driver returned');
 				      } },
-			      // The hidden required column has no control, so only a cell-level write can empty
-			      // it (C28 on an inline table).
-			      { name: 'edgePoke', label: 'Hidden required value (row 1)', type: 'select', colspan: 1,
+			      // A hidden required column has no control, so only a cell-level write can empty it or
+			      // put a `null` in it. `null` counts as missing in the new Save modes (C28, C38).
+			      { name: 'edgePoke', label: 'Hidden required value (empty and null cases)', type: 'select', colspan: 2,
 				      options: [
-					      { id: 'clear', text: 'Clear it (Save blocks)' },
-					      { id: 'restore', text: 'Restore it (Save passes)' }
+					      { id: 'edgeClear', text: 'edgeRows row 1: clear it (Save blocks)' },
+					      { id: 'edgeNull', text: 'edgeRows row 1: write null (Save blocks)' },
+					      { id: 'edgeRestore', text: 'edgeRows row 1: restore (Save passes)' },
+					      { id: 'selNull', text: 'selHidden S-01 (checked): write null (Save blocks)' },
+					      { id: 'selRestore', text: 'selHidden S-01 (checked): restore (Save passes)' }
 				      ],
-				      onChange: (ctx) => ctx.setTableValue('edgeRows', 'hiddenReq', ctx.getValue('edgePoke') === 'clear' ? '' : 'H-02', 1) },
+				      onChange: (ctx) => {
+					      const mode = ctx.getValue('edgePoke');
+					      if (mode === 'selNull') ctx.setTableValue('selHidden', 'hiddenReq', null, 0);
+					      else if (mode === 'selRestore') ctx.setTableValue('selHidden', 'hiddenReq', 'H-S1', 0);
+					      else if (mode === 'edgeNull') ctx.setTableValue('edgeRows', 'hiddenReq', null, 1);
+					      else if (mode === 'edgeRestore') ctx.setTableValue('edgeRows', 'hiddenReq', 'H-02', 1);
+					      else ctx.setTableValue('edgeRows', 'hiddenReq', '', 1);
+				      } },
 
-			      { name: 'edgeRows', label: 'edgeRows (inline only: dates, nested reload, guarded callback)', type: 'table', colspan: 3, break: true,
+			      { name: 'edgeRows', label: 'edgeRows (inline only: dates, nested reload, guarded callback, validator, index)', type: 'table', colspan: 3, break: true,
 				      readonly: true, allowAdd: false,
 				      columns: [
 					      { name: 'code', label: 'Code (static)', type: 'text', width: 95 },
@@ -724,6 +737,18 @@
 					      { name: 'day', label: 'Day (live date: commits once, legacy day render)', type: 'date', width: 150, readonly: false },
 					      { name: 'edgeQty', label: 'Qty (live integer)', type: 'integer', width: 85, readonly: false },
 					      { name: 'dflt', label: 'Default (live, defaultValue 2)', type: 'integer', width: 95, readonly: false, defaultValue: 2 },
+					      // C36: this column's own `visible` resolver hides the row for 'blocked', so
+					      // re-resolving it during validation would let that value skip its validator.
+					      { name: 'guard', label: 'Guard (visible+validate reject "blocked")', type: 'text', width: 250, readonly: false,
+						      visible: (ctx) => ctx.value !== 'blocked',
+						      validate: (value) => value !== 'blocked' },
+					      // C37: an options resolver reading ctx.rowIndex must give the same label after a
+					      // reload (the label prints the index it saw).
+					      { name: 'idx', label: 'Index (options read ctx.rowIndex)', type: 'select', width: 230,
+						      options: (ctx) => [
+							      { id: 'A', text: 'Row ' + String(ctx.rowIndex) + ' / A' },
+							      { id: 'B', text: 'Row ' + String(ctx.rowIndex) + ' / B' }
+						      ] },
 					      { name: 'edgeText', label: 'Text (live; sets the two-table driver)', type: 'text', width: 210, readonly: false,
 						      onChange: (ctx) => {
 							      edgeLog.length = 0;
@@ -746,6 +771,10 @@
 					      edgeCount += 1;
 					      ctx.setValue('edgeCount', String(edgeCount));
 					      logEdge(ctx, '5 edgeRows onChange (' + edgeCount + ')');
+					      // This publication writes a DIFFERENT driver value. A fresh gesture here would
+					      // fire the driver's onChange a second time (C26/C41); with the gesture kept it
+					      // stays silent, so the log keeps exactly one `2 driver fired` entry.
+					      ctx.setValue('doubleDriver', ctx.getValue('doubleDriver') === 'a' ? 'b' : 'a');
 				      } },
 
 			      { name: 'otherRows', label: 'otherRows (readonly; the same driver reloads it)', type: 'table', colspan: 3, break: true,
@@ -795,9 +824,9 @@
 		      edgePoke: '',
 		      // E-02 stores no dflt, so its cell renders the column defaultValue 2 (C30).
 		      edgeRows: [
-			      { code: 'E-01', hiddenReq: 'H-01', when: '2026-12-02T15:00', day: '2026-12-02', edgeQty: 2, dflt: 7, edgeText: '', edgeBoom: '' },
-			      { code: 'E-02', hiddenReq: 'H-02', when: '2026-12-03T09:30', day: '2026-12-03', edgeQty: 3, edgeText: '', edgeBoom: '' },
-			      { code: 'E-03', hiddenReq: 'H-03', when: '2026-12-04T18:00', day: '2026-12-04', edgeQty: 1, dflt: 7, edgeText: '', edgeBoom: '' }
+			      { code: 'E-01', hiddenReq: 'H-01', when: '2026-12-02T15:00', day: '2026-12-02', edgeQty: 2, dflt: 7, edgeText: '', edgeBoom: '', guard: '', idx: 'A' },
+			      { code: 'E-02', hiddenReq: 'H-02', when: '2026-12-03T09:30', day: '2026-12-03', edgeQty: 3, edgeText: '', edgeBoom: '', guard: '', idx: 'A' },
+			      { code: 'E-03', hiddenReq: 'H-03', when: '2026-12-04T18:00', day: '2026-12-04', edgeQty: 1, dflt: 7, edgeText: '', edgeBoom: '', guard: '', idx: 'A' }
 		      ],
 		      otherRows: [
 			      { otherCode: 'O-01', otherQty: 1 },

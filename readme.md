@@ -80,9 +80,9 @@ or a **`(ctx) => value`** resolver.
 | `key` | `string` | Table column data key (defaults to `name`). |
 | `defaultValue` | `value \| (ctx) => value` | Seed when no value. |
 | `options` | `array \| (ctx) => array` | `select` / `multi-select` / `checkbox-group`; also powers single-select **table columns** (`type: 'select'`). |
-| `visible` | `boolean \| (ctx) => boolean` | `false` => rendered **hidden**; the field is revealed when `visible` turns true. A hidden field never gates save - except a table column in an effective mode, which is still checked (see `### Table options`). |
+| `visible` | `boolean \| (ctx) => boolean` | `false` => rendered **hidden**; the field is revealed when `visible` turns true. A hidden **top-level field** never gates save. A hidden **table column** still does: a legacy table checks its literal `required: true`, and a table in an effective mode also honours a resolver-valued `required` - see `### Table options`. |
 | `readonly` | `boolean \| (ctx) => boolean` | static `true` => static text; ctx `true` => dimmed. On a table, a **literal** `true` makes the table read-only, and any column declaring the **literal** `readonly: false` renders its cells as live controls that auto-commit (see `### Table options`); a resolver `readonly` and a `view` layout are unchanged. |
-| `required` | `boolean \| (ctx) => boolean` | resolved at runtime (respects `visible` / `readonly`); static `true` => label `*`; gates save. On a table in an effective mode the gate also covers a hidden (`visible: false`) column - its value comes from the committed row (see `### Table options`). |
+| `required` | `boolean \| (ctx) => boolean` | resolved at runtime (respects `visible` / `readonly` for a top-level field); static `true` => label `*`; gates save. A table **column**'s `required` gates save whether or not the column is visible - see `### Table options`. |
 | `validate` | `(value, ctx) => boolean` | Acceptance gate; `false` => revert, no `onChange`. |
 | `onChange` | `(ctx) => void` | Effect after accepted change; can call `setValue` / `reloadOptions`. |
 | `checkboxLabel` | `string` | `checkbox` display text beside the box. |
@@ -184,19 +184,20 @@ checkbox click), merged over that row's committed value, so static, hidden
 (`visible: false`) and unrendered columns keep their values. Enter commits a live
 text / number / date cell and leaves focus in that cell - the table's `onChange`
 still fires exactly once (a native `change` and the Enter fallback are
-idempotent). Enter only commits when the control actually differs from what was
-rendered: an untouched cell - one still showing its committed value, or the
-column `defaultValue` the render put there - does nothing and dirties nothing,
-and an Enter that confirms an IME composition is ignored. A live `date` /
-`datetime` column commits **once per instant**: its committed value is a
-serialized instant while the control reads back a `Date`, so both events for the
-same moment are compared as that instant and the second one is a no-op - neither
-that column's `validate` nor its `onChange` runs twice. A live `datetime` cell
-also renders a stored instant in local time, so a rebuild shows the same moment
-it showed before. A live `textarea` keeps its normal Enter (newline) and commits
-on its `change`, i.e. on blur. Cells of a default interactive table are
-unaffected. The row is not re-rendered by the commit, so focus and an open
-dropdown survive.
+idempotent). Enter only commits a control whose **displayed** value changed since
+it was rendered: the comparison is against the value the cell was rendered with,
+never against the stored data, so a cell showing its column `defaultValue`, a
+`datetime` rendered as `hh:mm` (seconds dropped) or a grouped number is unedited
+and never publishes or dirties anything. An Enter that confirms an IME
+composition is ignored. A live `date` / `datetime` column commits **once per
+instant**: its committed value is a serialized instant while the control reads
+back a `Date`, so both events for the same moment are compared as that instant
+and the second one is a no-op - neither that column's `validate` nor its
+`onChange` runs twice. A live `datetime` cell also renders a stored instant in
+local time, so a rebuild shows the same moment it showed before. A live `textarea`
+keeps its normal Enter (newline) and commits on its `change`, i.e. on blur. Cells
+of a default interactive table are unaffected. The row is not re-rendered by the
+commit, so focus and an open dropdown survive.
 
 Order of an inline commit and its single publication:
 
@@ -217,8 +218,13 @@ Two different rejections, at two different points of that order:
 - A column `validate` (step 1) or a table `validateRow` (step 2) rejection happens
   **before any callback**: the edited cell silently reverts to its previous
   value, the row is flagged, no column `onChange` runs, nothing is published and
-  the dialog stays clean. A single-select cell re-syncs its label, so a rejected
-  pick shows the previous option again.
+  the dialog stays clean. A **live** single-select cell re-syncs its label from
+  the committed value, so a rejected or replaced pick shows the previous option
+  again; a single-select cell of an ordinary click-to-edit row keeps the legacy
+  display path (the picked label stays painted). An inline column's `validate`
+  always runs on the control the user edited - even when that column's `visible`
+  resolver would hide the column for the proposed value, so a value can never hide
+  itself from its own validator.
 - A **table-field** `validate` rejection (step 5, i.e. after the column callback
   already ran) rolls the whole table back to the rows as they were just before
   the edit - values, `selected` flags, blank rows, row count and order - so the
@@ -227,16 +233,19 @@ Two different rejections, at two different points of that order:
   dirty by that edit, and the edit gets exactly one publication attempt. Writes
   the callback made to *other* fields are already committed and stay.
 
-`required` is **not** enforced per cell - Save gates it: a row holding any value
-must fill its required columns (a resolver-valued `required` included), a row with
-no values at all is dropped as a blank row without an alert, and on a selectable
-table only the returned (checked) rows are validated, so an unchecked row never
-blocks Save. A column's `required` gates Save **even when that column's `visible`
-is false**: the value comes from the committed row (a hidden column has no
-control), and it is checked for exactly the rows that will be returned - the
-checked rows of a selectable table, every non-empty row of a table that has an
-inline column. A table that opts into nothing keeps the previous gate: only a
-literal `required: true` column blocks Save.
+`required` is **not** enforced per cell - Save gates it. Two things it never
+does: a hidden **top-level field** never gates Save, and a table is never gated on
+rows it will not return (a row with no values at all is dropped as a blank row
+without an alert; on a selectable table only the checked rows are validated, so
+an unchecked row never blocks Save). A table **column** is different: its
+`required` gates Save **even when the column's `visible` is false** - the value
+comes from the committed row, since a hidden column has no control. A legacy
+table - one that opted into nothing - checks the literal `required: true` of every
+non-empty row, hidden columns included. A table in an effective mode - selection
+or an inline column - also honours a resolver-valued `required`, treats
+`undefined`, `''` and `null` as missing, and checks exactly the rows that will be
+returned: the checked rows of a selectable table, every non-empty row of a table
+that has an inline column.
 
 **Search.** `search: true` renders a search box above the table body; on every
 keystroke it hides the rows whose displayed text does not contain the query
@@ -272,6 +281,11 @@ ctx = {
 
 Reads via `getValue` / `getTableValue` are the working values; writes only via
 `setValue` / `setTableValue`. `reloadOptions` rebuilds a dependent field's options.
+For a table with an inline column, `ctx.rowIndex` is the same on the first render
+and after every rebuild - a `setValue` replacement, a `reloadOptions` reload and a
+rollback - so a column resolver that reads it keeps the same answer. (A
+`selectable`-only table passes it on the initial render and on a `setValue`
+replacement.)
 
 ### `type` → returned value
 
