@@ -96,7 +96,7 @@ or a **`(ctx) => value`** resolver.
 | `maxHeight` | `number` | Table only, px: caps the table body height; extra rows scroll inside. |
 | `minHeight` | `number` | Table only, px: reserves a minimum table body height. |
 | `selectable` | `boolean` | Table only, default `false`. Literal `true` on a table with literal `readonly: true` (and not a `view` layout) adds a leading checkbox column with a **select-all** header box; the table then returns only its checked rows. Non-literal (resolver) values are ignored. |
-| `search` | `boolean` | Table only, default `false`. Literal `true` shows a search box above the table that filters the rows by their displayed text. Non-literal (resolver) values are ignored. |
+| `search` | `boolean` | Table only, default `false`. Literal `true` shows a search box above the table that filters the rows by their displayed text - on **any** table, including a read-only one and one in a `view: true` layout. Non-literal (resolver) values are ignored. |
 
 > Table option dropdowns use `type: 'select'` with `options`; there is no
 > separate `task` column type.
@@ -115,19 +115,24 @@ or a **`(ctx) => value`** resolver.
 
 Three opt-in capabilities for `type: 'table'` fields. Every rule reads **literal
 descriptor values only** - a resolver (`selectable: (ctx) => true`,
-`readonly: () => true`, ...) is ignored, and so is every table in a
-`view: true` layout. The mode is therefore fixed for the dialog's lifetime, so
-the rendered controls, the handlers and Save always agree.
+`readonly: () => true`, ...) never opts a table in. Selection and inline cells
+need a literal table `readonly: true` and are also off in a `view: true` layout;
+`search` needs only a literal `search: true`. The mode is therefore fixed for the
+dialog's lifetime, so the rendered controls, the handlers and Save always agree.
 
 | Opt-in | Effect |
 | --- | --- |
-| `selectable: true` + literal table `readonly: true` | Leading checkbox column with a **select-all** header box; the field returns only its checked rows. |
-| literal table `readonly: true` + a column with literal `readonly: false` | That column's cells are live controls that auto-commit on change; every other column stays static. |
-| `search: true` | A search box above the table body filters the rows by their displayed text. |
+| `selectable: true` + literal table `readonly: true` (no `view` layout) | Leading checkbox column with a **select-all** header box; the field returns only its checked rows. |
+| literal table `readonly: true` (no `view` layout) + a column with literal `readonly: false` | That column's cells are live controls that auto-commit on change; every other column stays static. |
+| `search: true` on any table | A search box above the table body filters the rows by their displayed text. |
 
-A `readonly` resolver (whatever it returns), a `view: true` layout, and
-resolver-valued `selectable` / `search` keep today's behavior exactly: static
-cells, no checkbox column, no search box, no live cells.
+A `readonly` resolver (whatever it returns) and a `view: true` layout opt into
+neither selection nor inline cells: static cells, no checkbox column, no live
+cells. `search` is **independent of both** - any table declaring literal
+`search: true` gets the box, including a resolver-readonly table and a table in a
+`view: true` layout - and only a non-literal (resolver-valued) `search` opts out.
+These props are read as literals only, so resolver-valued `selectable` / `search`
+and a resolver-valued `readonly` render exactly what they render today.
 
 **Selection (`selectable`).** A selectable table is add-free and its rows never
 activate. Each row's `selected` flag lives only in that row's committed value, so
@@ -138,14 +143,28 @@ carrying `selected: true`; unchecked rows are dropped from the returned array
 a checked row hidden by the search box is still returned. With nothing checked
 the value is `[]`, unless the table field itself is `required`, which alerts
 `"<label> is required"` and saves nothing. A column named `selected` is **not
-supported** on such a table - the module's flag wins. Selection never reaches the
-table's `onChange`: the dispatched value has the flags stripped and blank rows
-dropped, so a toggle changes no field value and fires no `onChange`.
+supported** on such a table - the module's flag wins; on any other table a
+`selected` column is an ordinary column whose values are returned untouched.
+Selection never reaches the table's `onChange`: the dispatched value has the
+flags stripped and blank rows dropped, so a toggle changes no field value and
+fires no `onChange`.
+
+The header cell carries the **select-all** box, and it works on the rows the
+search box leaves **visible** only: it is checked when every visible row is
+checked, indeterminate when only some are, and a click checks every visible row
+(or clears them all when they are all already checked). A row hidden by a query
+keeps its own flag, comes back with it when the query is cleared, and is still
+returned on Save.
+
 `ctx.getTableValue` / `ctx.setTableValue` on such a table read and write the
 committed rows, so a cell-level write keeps every flag and its true row index. An
-explicit `setValue('<table>', rows)` replacement carries the flags too: a supplied
-row without `selected` is unchecked, and identical values with different flags
-still repaint the checks without firing `onChange`.
+explicit `setValue('<table>', rows)` replacement is the **truth for values and
+flags**: the supplied rows' `selected` keys win (a supplied row without one is
+unchecked), and identical values with different flags still repaint the checks
+without firing `onChange`. While the table's markup is not mounted yet, a column
+resolver that reads the table through `ctx.getTableValue` sees the **raw seeded
+rows** - blank rows and flags intact, in their original order - exactly what it
+saw before selection existed.
 
 **Inline columns.** On a table with literal `readonly: true` (and not
 `view: true`), a column declaring literal `readonly: false` renders its cells as
@@ -153,8 +172,12 @@ the normal live controls; every other column stays static. Such a table shows no
 `+ Add row`, no row activation and no row OK / Cancel / Remove buttons - it is
 edited cell by cell. A cell commits on its `change` (blur, Enter, select pick,
 checkbox click), merged over that row's committed value, so static, hidden
-(`visible: false`) and unrendered columns keep their values. The row is not
-re-rendered by the commit, so focus and an open dropdown survive.
+(`visible: false`) and unrendered columns keep their values. Enter commits a live
+text / number / date cell and leaves focus in that cell - the table's `onChange`
+still fires exactly once (a native `change` and the Enter fallback are
+idempotent). A live `textarea` keeps its normal Enter (newline) and commits on
+its `change`, i.e. on blur. Cells of a default interactive table are unaffected.
+The row is not re-rendered by the commit, so focus and an open dropdown survive.
 
 Order of an inline commit and its single publication:
 
@@ -179,15 +202,19 @@ keeps the previous gate: only a literal `required: true` column blocks Save.
 
 **Search.** `search: true` renders a search box above the table body; on every
 keystroke it hides the rows whose displayed text does not contain the query
-(case-insensitive substring), matching static cell text, option labels, a live
-cell's current text, and `yes` / `no` for a checkbox cell. The selection column is
-excluded. Rows are only marked and hidden, never removed, so Save, row indices and
-the `selected` flags keep working, and filtering never changes which rows are
-saved or validated. On an editable table the row currently being edited is never
-hidden. A non-empty query that matches no row shows a `No matches.` line - it
-counts matches, not visible rows. The query text, like the checkboxes, survives
-every row rebuild (`reloadOptions`, `setValue`, a rollback), and the search box
-is never dimmed by a read-only table.
+(case-insensitive substring), matching static cell text, a select cell's shown
+label, a live cell's current text, and `yes` / `no` for a checkbox cell. The
+selection column is excluded. Rows are only marked and hidden, never removed, so
+Save, row indices and the `selected` flags keep working, and filtering never
+changes which rows are saved or validated. On an editable table the row currently
+being edited is never hidden. A non-empty query that matches no row shows a
+`No matches.` line - it counts matches, not visible rows. The query text survives
+every row rebuild (`reloadOptions`, a rollback, a repaint), the box is never
+dimmed by a read-only field - a `readonly: true` table with only `search: true`
+stays fully usable - and typing in it never marks the dialog dirty. The one
+exception to "the checkboxes survive a rebuild" is a full replacement: an
+explicit `setValue('<table>', rows)` takes the supplied `selected` flags (see
+Selection).
 
 **Dirty tracking.** Toggling a checkbox and an accepted inline edit mark the
 dialog dirty, so closing it prompts to discard; typing in the search box and a

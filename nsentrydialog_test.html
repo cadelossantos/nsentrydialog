@@ -375,6 +375,27 @@
 					      { name: 'code', label: 'Code (literal required)', type: 'text', width: 150, required: true },
 					      { name: 'note', label: 'Note (resolver required)', type: 'text', required: (ctx) => true },
 					      { name: 'qty', label: 'Qty', type: 'integer', width: 80 }
+				      ] },
+
+			      // Resolver-valued props are ignored - `selectable` and `search` are read as
+			      // literals only - so no checkbox column and no search box appear and Save
+			      // returns every non-empty row (A1.8).
+			      { name: 'resolverRows', label: 'Resolver-valued selectable/search (ignored)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      selectable: (ctx) => true, search: (ctx) => true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'qty', label: 'Qty', type: 'integer', width: 90 }
+				      ] },
+
+			      // An ordinary column named `selected` on a table without effective
+			      // selection keeps its own values: every non-empty row is returned and the
+			      // `false` row is not dropped or forced to `true` (A3.4).
+			      { name: 'selectedColRows', label: 'Ordinary selected column (no selectable)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'selected', label: 'selected (ordinary checkbox)', type: 'checkbox', width: 190 }
 				      ] }
 		      ],
 		      buttons: [
@@ -404,6 +425,14 @@
 			      { code: 'L-01', note: 'first', qty: 1 },
 			      { code: 'L-02', note: 'second', qty: 2 },
 			      { code: 'L-03', note: 'third', qty: 3 }
+		      ],
+		      resolverRows: [
+			      { code: 'V-01', qty: 1 },
+			      { code: 'V-02', qty: 2 }
+		      ],
+		      selectedColRows: [
+			      { code: 'C-01', selected: false },
+			      { code: 'C-02', selected: true }
 		      ]
 	      };
 	      openDemo(layout, data);
@@ -425,11 +454,11 @@
 	      const swapRows = (mode) => {
 		      const qty = mode === 'ok' ? 3 : 9;
 		      return [
-			      { code: 'R-04', hint: 'h4', shown: 's4', frozen: 'f4', qty: qty, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', selected: true },
-			      { code: 'R-03', hint: 'h3', shown: 's3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '' },
-			      { code: 'R-02', hint: 'h2', shown: 's2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '' },
-			      { code: 'R-01', hint: 'h1', shown: 's1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', selected: true },
-			      { code: '', hint: '', shown: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '' }
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: qty, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', note: '' },
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', note: '' }
 		      ];
 	      };
 
@@ -439,7 +468,7 @@
 		      fields: [
 			      { name: 'inlineCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
 			      { name: 'hookLog', label: 'Ordered log (last hook edit)', type: 'text', readonly: true, colspan: 2 },
-			      { name: 'hookDriver', label: 'Hook driver (set by the hook cell - do not edit)', type: 'select', colspan: 1, break: true,
+			      { name: 'hookDriver', label: 'Hook driver (set by the hook cell)', type: 'select', colspan: 1, break: true,
 				      options: [ { id: 'idle', text: 'idle' }, { id: 'bump', text: 'bump' } ],
 				      onChange: (ctx) => { ctx.reloadOptions('memo'); logOrdered(ctx, '2 table rebuilt'); } },
 			      { name: 'reload', label: 'Reload rows (keeps inline edits)', type: 'select', colspan: 1,
@@ -457,10 +486,6 @@
 				      columns: [
 					      { name: 'code', label: 'Code (static)', type: 'text', width: 110 },
 					      { name: 'hint', label: 'Hint (hidden column)', type: 'text', width: 110, visible: false },
-					      // This visible resolver reads the table being rendered, so the column
-					      // only shows when the pre-mount read still sees the seeded rows.
-					      { name: 'shown', label: 'Shown (visible reads getTableValue)', type: 'text', width: 120,
-						      visible: (ctx) => ctx.getTableValue('inlineRows', 'code', 0) != null },
 					      { name: 'frozen', label: 'Frozen (readonly resolver is static)', type: 'text', width: 120,
 						      readonly: (ctx) => false },
 					      { name: 'qty', label: 'Qty (required, validate >= 0)', type: 'integer', width: 90, required: true, readonly: false,
@@ -484,7 +509,10 @@
 							      logOrdered(ctx, '1 hook callback');
 							      ctx.setValue('hookDriver', ctx.getValue('hookDriver') === 'bump' ? 'idle' : 'bump');
 							      logOrdered(ctx, '3 callback returned');
-						      } }
+						      } },
+					      // Enter in this live textarea inserts a newline; the value commits on
+					      // change (blur), unlike the live text / number / date cells.
+					      { name: 'note', label: 'Note (live textarea: Enter = newline)', type: 'textarea', width: 160, readonly: false }
 				      ],
 				      validateRow: (value) => value.qty == null || value.qty === '' || Number(value.qty) <= 4,
 				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) => row.qty == null || row.qty === '' || Number(row.qty) <= 5),
@@ -494,10 +522,36 @@
 					      logOrdered(ctx, '4 table onChange (' + inlineCount + ')');
 				      } },
 
+			      // Stacked fixture: a column resolver that reads THIS table before its rows are
+			      // mounted must see the raw seed: a blank row first shifts the indices, and the
+			      // seeded `selected` flag stays readable (A2.12). The probe column only shows
+			      // when index 0 is that blank row, the flag probe only when row 1's flag reads
+			      // true, and the Pick dropdown's diagnostic option prints what it saw.
+			      { name: 'seedRows', label: 'Pre-mount reads (raw seed: blank row first)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 110 },
+					      { name: 'probe', label: 'Probe (visible = row 0 code empty)', type: 'text', width: 190,
+						      visible: (ctx) => ctx.getTableValue('seedRows', 'code', 0) == null },
+					      { name: 'flagProbe', label: 'Flag probe (visible = row 1 selected)', type: 'text', width: 180,
+						      visible: (ctx) => ctx.getTableValue('seedRows', 'selected', 1) === true },
+					      { name: 'pick', label: 'Pick (options read seedRows)', type: 'select', width: 380, readonly: false,
+						      options: (ctx) => {
+							      const code0 = ctx.getTableValue('seedRows', 'code', 0);
+							      const flag1 = ctx.getTableValue('seedRows', 'selected', 1);
+							      return [
+								      { id: 'KEEP', text: 'Keep' },
+								      { id: 'SEED', text: 'saw row0 code=' + String(code0) + ', row1 selected=' + String(flag1) }
+							      ];
+						      } }
+				      ] },
+
 			      // Stacked fixture: a resolver-readonly table is never inline, so its
-			      // `readonly: false` column stays static and Add row stays present (A1.6, A4.7).
-			      { name: 'legacyRows', label: 'Resolver readonly (() => true) - unchanged, Add row present', type: 'table', colspan: 3, break: true,
-				      readonly: () => true, selectable: true, allowAdd: true,
+			      // `readonly: false` column stays static and Add row stays present with
+			      // `allowAdd` omitted entirely (A1.6, A4.7). Its literal `search: true` still
+			      // renders a usable search box - search ignores the readonly mode (A7.7).
+			      { name: 'legacyRows', label: 'Resolver readonly (() => true) - unchanged, Add row + search box', type: 'table', colspan: 3, break: true,
+				      readonly: () => true, selectable: true, search: true,
 				      columns: [
 					      { name: 'code', label: 'Code', type: 'text', width: 130 },
 					      { name: 'qty', label: 'Qty (readonly: false - still static)', type: 'integer', width: 130, readonly: false }
@@ -528,11 +582,18 @@
 		      // R-01 is the seeded checked row; the last row ("Temp") has no static or
 		      // hidden value, so clearing its live cells must drop it on Save (A5.13).
 		      inlineRows: [
-			      { code: 'R-01', hint: 'h1', shown: 's1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', selected: true },
-			      { code: 'R-02', hint: 'h2', shown: 's2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '' },
-			      { code: 'R-03', hint: 'h3', shown: 's3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '' },
-			      { code: 'R-04', hint: 'h4', shown: 's4', frozen: 'f4', qty: 1, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '' },
-			      { code: '', hint: '', shown: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '' }
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', note: '' },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: 1, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', note: '' }
+		      ],
+		      // Blank row first: the raw seed keeps it (and row 1's flag), so a pre-mount
+		      // resolver reads index 0 = blank and index 1 = the checked row.
+		      seedRows: [
+			      {},
+			      { code: 'Q-01', probe: 'p1', pick: 'KEEP', selected: true },
+			      { code: 'Q-02', probe: 'p2', pick: 'KEEP' }
 		      ],
 		      legacyRows: [ { code: 'G-01', qty: 1 } ],
 		      plainRows: [ { code: 'S-01', qty: 2 }, { code: 'S-02', qty: 3 } ]
