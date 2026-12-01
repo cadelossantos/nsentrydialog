@@ -40,6 +40,7 @@
     <button id="inlineBtn" class="secondary">Open (Readonly table, inline columns)</button>
     <button id="searchBtn" class="secondary">Open (Search on editable table)</button>
     <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
+    <button id="bothBtn" class="secondary">Open (Selectable + inline fields)</button>
   </div>
   <div class="status" id="status">(not opened yet)</div>
 
@@ -841,6 +842,59 @@
 	      openDemo(layout, data);
       }
 
+      // ---- Demo: one table that is both selectable and inline-editable ----
+      // Try: tick / untick the row checkboxes (the header box ticks every visible row),
+      // then edit a Name, Qty or Status cell and tab out - each edit auto-commits and
+      // bumps the onChange count and the published value above the table. Type a negative
+      // Qty to watch the cell revert. Save returns ONLY the checked rows, with their
+      // edited values and selected: true, in the status panel below.
+      function openBoth() {
+	      let tickCount = 0;
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Selectable + inline fields',
+		      fields: [
+			      { name: 'tickCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'tickPayload', label: 'Last published value', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'orders', label: 'Orders (readonly + selectable + live cells)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 100 },
+					      { name: 'name', label: 'Name (live)', type: 'text', width: 180, readonly: false },
+					      { name: 'qty', label: 'Qty (live, required)', type: 'integer', width: 110, required: true, readonly: false,
+						      validate: (value) => value === '' || Number(value) >= 0 },
+					      { name: 'status', label: 'Status (live)', type: 'select', width: 150, readonly: false,
+						      options: [ { id: 'open', text: 'Open' }, { id: 'hold', text: 'On hold' }, { id: 'closed', text: 'Closed' } ] },
+					      { name: 'price', label: 'Price', type: 'currency', width: 100 }
+				      ],
+				      onChange: (ctx) => {
+					      tickCount += 1;
+					      ctx.setValue('tickCount', String(tickCount));
+					      // The published value carries the edited rows only - no `selected` flag, no blank row.
+					      ctx.setValue('tickPayload', JSON.stringify(ctx.value));
+				      } }
+		      ],
+		      buttons: [
+			      { label: 'Save', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      tickCount: '0',
+		      tickPayload: '(no publication yet)',
+		      orders: [
+			      { code: 'L-1001', name: 'Bracket', qty: 4, status: 'open', price: 12.5 },
+			      { code: 'L-1002', name: 'Housing', qty: 2, status: 'hold', price: 30, selected: true },
+			      { code: 'L-1003', name: 'Gasket', qty: 10, status: 'open', price: 1.25 },
+			      { code: 'L-1004', name: 'Shaft', qty: 1, status: 'closed', price: 88, selected: true },
+			      { code: 'L-1005', name: 'Washer', qty: 25, status: 'open', price: 0.4 }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
@@ -848,6 +902,7 @@
       document.getElementById('inlineBtn').addEventListener('click', function () { openInline(); });
       document.getElementById('searchBtn').addEventListener('click', function () { openSearch(); });
       document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
+      document.getElementById('bothBtn').addEventListener('click', function () { openBoth(); });
     });
   </script>
 </body>
