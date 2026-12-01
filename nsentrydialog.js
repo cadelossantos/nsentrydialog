@@ -230,8 +230,7 @@ define([], function () {
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
     .nsd-table-cell.nsd-table-select-cell { flex: 0 0 34px; padding: 0; display: flex; align-items: center; justify-content: center; }
     .nsd-table-select-all, .nsd-table-row-select { margin: 0; cursor: pointer; }
-    .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 6px 8px; font-size: 12px; border: none; border-bottom: 1px solid var(--border); box-sizing: border-box; outline: none; background: transparent; }
-    .nsd-table-search:focus { border-bottom-color: var(--accent); }
+    .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
     .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
