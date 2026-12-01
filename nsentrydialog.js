@@ -232,6 +232,16 @@ define([], function () {
     .nsd-table-header .nsd-table-cell.nsd-table-select-cell { padding: 3px 0 !important; align-self: stretch; }
     .nsd-table-select-all, .nsd-table-row-select { margin: 0 !important; vertical-align: middle; cursor: pointer; }
     .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
+    /* Tables with a literal search: true only: the field's label and its search
+       box share one row (label left, 200px box right, vertically centered) and the
+       table starts on the next row. The box keeps its previous 8px gap below the
+       row, and the table's own margin-top is dropped because flex items do not
+       collapse margins. Every other field keeps the plain block wrapper. */
+    .nsd-field-has-search { display: flex; flex-wrap: wrap; align-items: center; }
+    .nsd-field-has-search > .nsd-editor-label { flex: 1 1 0; min-width: 0; margin: 0 8px 8px 0; }
+    .nsd-field-has-search > .nsd-table-search { flex: 0 0 200px; margin: 0 0 8px 0; }
+    .nsd-field-has-search > .nsd-table-field { flex: 0 0 100%; margin-top: 0; }
+    .nsd-field-has-search > .nsd-field-summary { flex: 0 0 100%; }
     .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
@@ -1037,11 +1047,15 @@ define([], function () {
       let breakBefore = this._resolveProp(field.break, ctx) === true;
       let wrapperStyle = `width:${colspan * EDITOR_COLUMN_WIDTH}px;box-sizing:border-box;padding:0 ${FIELD_COLUMN_PADDING}px;position:relative;min-width:0;flex-shrink:1;${visible ? '' : 'display:none;'}`;
 
+      // A table with a literal `search: true` lays its label and search box out on
+      // one row via .nsd-field-has-search. Every other field emits the plain wrapper.
+      const hasTableSearch = field.type === 'table' && this._tableModes(field).search;
+
       // Force a new row in the flex-wrap container (clear:left does nothing on flex items)
       let fieldHtml = breakBefore ? '<div class="nsd-editor-row-break"></div>' : '';
       fieldHtml += `
         <div class="nsd-field-col" style="${wrapperStyle}">
-          <div style="margin-bottom:8px;">
+          <div${hasTableSearch ? ' class="nsd-field-has-search"' : ''} style="margin-bottom:8px;">
             <label class="nsd-editor-label">${escapeHtml(label)}${required && !isReadonly ? ' <span class="nsd-field-required">*</span>' : ''}</label>`;
 
       if (field.type === 'select') {
