@@ -16,6 +16,7 @@ define([], function () {
   const FIELD_COLUMN_PADDING = 8; // .nsd-field-col horizontal padding (shared with the action bar alignment)
   const DEFAULT_GRID_COLUMNS = 1; // used when formLayout.columns is omitted
   const TABLE_COLUMN_MIN_WIDTH = 120; // floor for width-less table columns so they never crush
+  const TABLE_SELECT_COLUMN_WIDTH = 34; // fixed width of a selectable table's leading checkbox column
   let instanceCounter = 0;
 
   // Vertical scrollbar width of the current environment (cached after first
@@ -207,6 +208,8 @@ define([], function () {
     .nsd-table-header .nsd-table-cell { background: var(--code-bg); border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700; color: var(--text-h); text-transform: uppercase; padding: 3px 12px; }
     .nsd-table-header .nsd-table-cell:first-child { border-radius: 3px 0 0 0; }
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
+    .nsd-table-cell.nsd-table-select-cell { flex: 0 0 34px; padding: 0; display: flex; align-items: center; justify-content: center; }
+    .nsd-table-select-all, .nsd-table-row-select { margin: 0; cursor: pointer; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
     .nsd-table-rows .nsd-table-row:not(.active) .nsd-table-row-cells { flex: 1 1 0; }
@@ -271,6 +274,9 @@ define([], function () {
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
     this._saving = false;
+    // Table features: the rows a rejected table write restores. Values and
+    // selection flags are snapshotted and restored as a unit.
+    this._tableRollbackSnapshots = {};
 
     // Guard flags for document/window handler registration (registered once).
     this._editorEscHandler = false;
@@ -366,6 +372,7 @@ define([], function () {
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
+          self._syncTableSelectAll($row.closest('.nsd-table-field'));
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -388,8 +395,10 @@ define([], function () {
       const hasValue = Object.keys(activeVal).some(function (k) {
         return activeVal[k] !== undefined && activeVal[k] !== '';
       });
+      const $field = $row.closest('.nsd-table-field');
       if (!hasValue) {
         $row.remove();
+        self._syncTableSelectAll($field);
       } else {
         self._rerenderTableRow($row, false);
       }
@@ -401,7 +410,42 @@ define([], function () {
       self.$(this).closest('.nsd-table-row').remove();
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+      if ($field.length) self._syncTableSelectAll($field);
       if ($field.length) self._dispatchTableFieldChange($field.data('field-name'));
+    });
+
+    // Table selection (a literal `selectable: true` on a literal `readonly: true`
+    // table): a row checkbox writes that row's own `selected` flag, the header
+    // box selects every row the filter leaves visible. Selection is Save-only -
+    // it never changes a field value and never dispatches.
+    this._$editor.on(`change${this.ns}`, '.nsd-table-row-select', function () {
+      const $row = self.$(this).closest('.nsd-table-row');
+      const $field = $row.closest('.nsd-table-field');
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.data('field-name'))).selectable) return;
+      self._setRowSelected($row, self.$(this).prop('checked'));
+      self._editorDirty = true;
+      self._syncTableSelectAll($field);
+    });
+
+    this._$editor.on(`change${this.ns}`, '.nsd-table-select-all', function () {
+      const $field = self.$(this).closest('.nsd-table-field');
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.data('field-name'))).selectable) return;
+      const $rows = $field.find('.nsd-table-rows .nsd-table-row').not('.nsd-row-filtered');
+      // Some (or none) checked selects them all; when every visible row is
+      // already checked the click clears them. Hidden rows keep their flags.
+      let checked = 0;
+      $rows.each(function () {
+        if (self._readTableRowValue(self.$(this)).selected === true) checked += 1;
+      });
+      const selectAll = checked < $rows.length;
+      $rows.each(function () {
+        self._setRowSelected(self.$(this), selectAll);
+        self.$(this).find('.nsd-table-row-select').prop('checked', selectAll);
+      });
+      self._editorDirty = true;
+      self._syncTableSelectAll($field);
     });
 
     this._$editor.on('click', '.nsd-table-add-row', function (e) {
@@ -421,6 +465,7 @@ define([], function () {
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
+          self._syncTableSelectAll($field);
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -444,6 +489,7 @@ define([], function () {
       );
       $newRow.find('.nsd-table-row-value').val('{}');
       $field.find('.nsd-table-rows').append($newRow);
+      self._syncTableSelectAll($field);
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
     });
@@ -704,10 +750,19 @@ define([], function () {
     this._editorValues = {};
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
+    this._tableRollbackSnapshots = {};
     const seedFields = Array.isArray(formLayout.fields) ? formLayout.fields : [];
     seedFields.forEach(function (f) {
       if (!f || f.name == null) return;
-      if (data[f.name] !== undefined) this._editorValues[f.name] = data[f.name];
+      if (data[f.name] === undefined) return;
+      // A selection-effective table's baseline carries no flags and no blank
+      // rows - the same representation it publishes - so the first publication
+      // after opening cannot look like a change.
+      if (f.type === 'table' && this._tableModes(f).selectable) {
+        this._editorValues[f.name] = this._neutralTableRows(data[f.name]);
+      } else {
+        this._editorValues[f.name] = data[f.name];
+      }
     }, this);
 
     // Action buttons: the caller declares the full set via create(); when none
@@ -769,6 +824,12 @@ define([], function () {
     // declared via ctx.reloadOptions).
     this._renderFormFields(fieldsContainer, formLayout, data);
     this._initTagInputs(this._$editor);
+
+    // The select-all checkbox reflects the mounted rows' flags (a resolver
+    // reading a table below never sees this, but the checkboxes must).
+    this._$editor.find('.nsd-table-field').each(function () {
+      self._syncTableSelectAll(self.$(this));
+    });
 
     this._centerEditor();
   };
@@ -1043,6 +1104,7 @@ define([], function () {
         // Generic row-editor for an array-of-objects value (a sub-list).
         const tableCols = Array.isArray(field.columns) ? field.columns : [];
         const isTableReadonly = field.readonly === true || isView;
+        const tableMode = this._tableModes(field);
         const tableWidthStyle = field.width != null ? `width:${Number(field.width)}px;` : 'width:100%;';
         const rowsArr = Array.isArray(value) ? value : [];
         let tableHtml = `<div class="nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
@@ -1054,6 +1116,9 @@ define([], function () {
         tableHtml += `
           <div class="nsd-table-header">
             <div class="nsd-table-row">`;
+        if (tableMode.selectable) {
+          tableHtml += `<div class="nsd-table-cell nsd-table-select-cell"><input type="checkbox" class="nsd-table-select-all" title="Select all" aria-label="Select all"></div>`;
+        }
         for (let ci = 0; ci < tableCols.length; ci++) {
           const hcol = tableCols[ci];
           const colCtx = this._buildCtx();
@@ -1241,7 +1306,11 @@ define([], function () {
         if (!visible) $wrapper.hide();
         else $wrapper.show();
         const isReadonly = self._resolveProp(field.readonly, ctx) === true;
-        if (isReadonly)
+        // A table that opts into selection or inline cells keeps its own
+        // controls usable regardless of the readonly dimming.
+        const mode = field.type === 'table' ? self._tableModes(field) : null;
+        const isLiveTable = !!mode && (mode.selectable || mode.inlineTable);
+        if (isReadonly && !isLiveTable)
           $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', 'none').css('opacity', '0.6');
         else $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', '').css('opacity', '');
         const $label = $wrapper.find('.nsd-editor-label');
@@ -1336,6 +1405,7 @@ define([], function () {
       active = false;
     }
     const isActive = active === true && !isTableReadonly;
+    const mode = this._tableModes(field);
     const jsonStr = JSON.stringify(entry || {})
       .replace(/'/g, '&#39;')
       .replace(/</g, '&lt;')
@@ -1343,6 +1413,13 @@ define([], function () {
       .replace(/"/g, '&quot;');
     let colsTotal = 0;
     let cellsHtml = '';
+    // Selection column: fixed width, counted into the row's width total so the
+    // row border and the sticky header stay aligned.
+    if (mode.selectable) {
+      colsTotal += TABLE_SELECT_COLUMN_WIDTH;
+      const checked = entry != null && entry.selected === true;
+      cellsHtml += `<div class="nsd-table-cell nsd-table-select-cell"><input type="checkbox" class="nsd-table-row-select"${checked ? ' checked' : ''} title="Select row" aria-label="Select row"></div>`;
+    }
     for (let ci = 0; ci < columns.length; ci++) {
       const col = columns[ci];
       const colCtxBase = this._buildCtx({
@@ -1515,6 +1592,132 @@ define([], function () {
     return col && col.key != null && col.key !== '' ? col.key : col ? col.name : null;
   };
 
+  /**
+   * Resolve a table field's literal modes. Every rule reads LITERAL descriptor
+   * values only (never resolvers and never a `view` layout), so a table's mode
+   * is constant for the dialog's lifetime and the rendered controls, the
+   * handlers and Save always agree.
+   *   inlineTable: the table declares literal `readonly: true` and this is not a
+   *                `view` dialog.
+   *   selectable:  literal `selectable: true` on an inline table.
+   *   search:      literal `search: true`, on any table.
+   */
+  EntryDialog.prototype._tableModes = function (field) {
+    const isView = !!(this._activeFormLayout && this._activeFormLayout.view === true);
+    const inlineTable = !!field && field.readonly === true && !isView;
+    return {
+      inlineTable: inlineTable,
+      selectable: inlineTable && field.selectable === true,
+      search: !!field && field.search === true,
+    };
+  };
+
+  /** An inline column: literal `readonly: false` on an inline table. */
+  EntryDialog.prototype._isInlineColumn = function (mode, col) {
+    return !!mode && mode.inlineTable === true && !!col && col.readonly === false;
+  };
+
+  /** True when a table has at least one inline column (its Save gate differs). */
+  EntryDialog.prototype._hasInlineColumn = function (mode, columns) {
+    if (!mode || !mode.inlineTable) return false;
+    return (Array.isArray(columns) ? columns : []).some((col) => this._isInlineColumn(mode, col));
+  };
+
+  /** A row holds a value when any key other than the selection flag does. */
+  EntryDialog.prototype._tableRowHasValue = function (entry, ignoreSelected) {
+    if (!entry) return false;
+    return Object.keys(entry).some(function (k) {
+      if (ignoreSelected && k === 'selected') return false;
+      return entry[k] !== undefined && entry[k] !== '';
+    });
+  };
+
+  /**
+   * The rows a table publishes and compares with: the selection flag stripped
+   * and value-less rows dropped. The live baseline, the dispatch and Save all
+   * use this one representation, so a selection toggle can never look like a
+   * value change and a seeded blank row cannot make the first reload look
+   * changed.
+   */
+  EntryDialog.prototype._neutralTableRows = function (rows) {
+    const neutral = [];
+    (Array.isArray(rows) ? rows : []).forEach((entry) => {
+      const row = Object.assign({}, entry || {});
+      delete row.selected;
+      if (this._tableRowHasValue(row, true)) neutral.push(row);
+    });
+    return neutral;
+  };
+
+  /** The `.nsd-table-field` element of a rendered table (empty when absent). */
+  EntryDialog.prototype._findTableField = function (tableName) {
+    if (!this._$editor || !this._$editor.length || tableName == null) return this.$();
+    const name = String(tableName);
+    return this._$editor
+      .find('.nsd-table-field')
+      .filter(function () {
+        return this.getAttribute('data-field-name') === name;
+      })
+      .first();
+  };
+
+  /** Every row's committed value of a rendered table, in DOM order. */
+  EntryDialog.prototype._readTableRows = function ($field) {
+    const self = this;
+    const rows = [];
+    if (!$field || !$field.length) return rows;
+    $field.find('.nsd-table-rows .nsd-table-row').each(function () {
+      rows.push(self._readTableRowValue(self.$(this)));
+    });
+    return rows;
+  };
+
+  /** Write a row's selection flag into its committed value. */
+  EntryDialog.prototype._setRowSelected = function ($row, isSelected) {
+    const entry = this._readTableRowValue($row);
+    if (isSelected) entry.selected = true;
+    else delete entry.selected;
+    $row.find('.nsd-table-row-value').val(JSON.stringify(entry));
+  };
+
+  /**
+   * Sync the header select-all checkbox with the rows the filter leaves visible
+   * (checked when all of them are checked, indeterminate when only some are).
+   * Hidden rows keep their own flags. Driven by the `nsd-row-filtered` marker,
+   * never by `:visible` (the editor is hidden during the initial render).
+   */
+  EntryDialog.prototype._syncTableSelectAll = function ($field) {
+    if (!$field || !$field.length) return;
+    const $all = $field.find('.nsd-table-select-all').first();
+    if (!$all.length) return;
+    const self = this;
+    const $rows = $field.find('.nsd-table-rows .nsd-table-row').not('.nsd-row-filtered');
+    let checked = 0;
+    $rows.each(function () {
+      if (self._readTableRowValue(self.$(this)).selected === true) checked += 1;
+    });
+    $all.prop('checked', $rows.length > 0 && checked === $rows.length);
+    $all.prop('indeterminate', checked > 0 && checked < $rows.length);
+  };
+
+  /**
+   * True when a supplied table value carries the same selection flags as the
+   * committed rows, so an identical-values replacement that only changes (or
+   * drops) the flags still repaints the checkboxes.
+   */
+  EntryDialog.prototype._tableFlagsEqual = function ($field, rows) {
+    if (!$field || !$field.length) return false;
+    const supplied = Array.isArray(rows) ? rows : [];
+    const committed = this._readTableRows($field);
+    if (committed.length !== supplied.length) return false;
+    for (let i = 0; i < committed.length; i++) {
+      const committedFlag = committed[i].selected === true;
+      const suppliedFlag = !!supplied[i] && supplied[i].selected === true;
+      if (committedFlag !== suppliedFlag) return false;
+    }
+    return true;
+  };
+
   /** Resolve the layout field descriptor for the row's table field. */
   EntryDialog.prototype._getTableConfig = function ($row) {
     const $field = $row.closest('.nsd-table-field');
@@ -1574,7 +1777,9 @@ define([], function () {
   EntryDialog.prototype._rerenderTableRow = function ($row, active) {
     const cfg = this._getTableConfig($row);
     const entry = this._readTableRowValue($row);
+    const $field = $row.closest('.nsd-table-field');
     $row.replaceWith(this._buildTableRowHtml(cfg.columns, entry, cfg.field, active));
+    this._syncTableSelectAll($field);
   };
 
   /**
@@ -1749,29 +1954,18 @@ define([], function () {
    */
   EntryDialog.prototype._dispatchTableFieldChange = function (fieldName) {
     if (!fieldName) return;
-    const self = this;
-    const $editor = this._$editor;
-    if (!$editor || !$editor.length) return;
-    const $field = $editor
-      .find('.nsd-table-field')
-      .filter(function () {
-        return this.getAttribute('data-field-name') === fieldName;
-      })
-      .first();
+    const $field = this._findTableField(fieldName);
     if (!$field.length) return;
-    const rows = [];
-    $field.find('.nsd-table-rows .nsd-table-row-value').each(function () {
-      let entry = {};
-      try {
-        entry = JSON.parse(self.$(this).val() || '{}');
-      } catch (e) {
-        entry = {};
-      }
-      const hasValue = Object.keys(entry).some(function (k) {
-        return entry[k] !== undefined && entry[k] !== '';
-      });
-      if (hasValue) rows.push(entry);
-    });
+    const field = this._getLayoutField(String(fieldName));
+    const mode = field ? this._tableModes(field) : null;
+    const isSelectable = !!(mode && mode.selectable);
+    if (isSelectable) {
+      // Selection is Save-only: the dispatched value never carries a flag and
+      // never carries a blank row.
+      this._onUserFieldChange(fieldName, this._neutralTableRows(this._readTableRows($field)));
+      return;
+    }
+    const rows = this._readTableRows($field).filter((row) => this._tableRowHasValue(row, false));
     this._onUserFieldChange(fieldName, rows);
   };
 
@@ -2168,14 +2362,22 @@ define([], function () {
     if (!$editor || !$editor.length) return this;
 
     const normalized = this._normalizeFieldValue(field, value);
-    if (this._valuesEqual(this._editorValues[fieldName], normalized)) return this;
-
     const self = this;
     const findByName = function ($collection) {
       return $collection.filter(function () {
         return this.getAttribute('data-field-name') === fieldName;
       });
     };
+    // A selection-effective table keeps its flags only in the committed rows, so
+    // a replacement with identical values but different (or absent) flags still
+    // repaints, and only the flagless rows reach the change pipeline.
+    const mode = type === 'table' ? this._tableModes(field) : null;
+    const isSelectable = !!(mode && mode.selectable);
+    const $tableField = type === 'table' ? findByName($editor.find('.nsd-table-field')).first() : null;
+    const published = isSelectable ? this._neutralTableRows(normalized) : normalized;
+    if (this._valuesEqual(this._editorValues[fieldName], published)) {
+      if (!isSelectable || this._tableFlagsEqual($tableField, normalized)) return this;
+    }
 
     if (type === 'select') {
       const $wrapper = findByName($editor.find('.nsd-tag-input-wrapper.nsd-single-select')).first();
@@ -2195,16 +2397,20 @@ define([], function () {
         self.$(this).prop('checked', sel.indexOf(String(self.$(this).data('val'))) !== -1);
       });
     } else if (type === 'table') {
-      const $field = findByName($editor.find('.nsd-table-field')).first();
+      const $field = $tableField;
       if ($field.length) {
         const cols = Array.isArray(field.columns) ? field.columns : [];
         const rowsArr = Array.isArray(normalized) ? normalized : [];
+        // Snapshot the rows - values and flags - so a rejected field validate
+        // can restore both as a unit.
+        if (isSelectable) this._tableRollbackSnapshots[fieldName] = this._readTableRows($field);
         let rowsHtml = '';
         rowsArr.forEach(function (entry) {
           rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false);
         }, this);
         $field.find('.nsd-table-rows').html(rowsHtml);
         $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+        this._syncTableSelectAll($field);
       }
     } else {
       // text / textarea / numeric / date / datetime: write the input value.
@@ -2234,7 +2440,7 @@ define([], function () {
       }
     }
 
-    this._processFieldChange(fieldName, normalized, { ignoreFieldChange: opts.ignoreFieldChange === true });
+    this._processFieldChange(fieldName, published, { ignoreFieldChange: opts.ignoreFieldChange === true });
     return this;
   };
 
@@ -2321,6 +2527,7 @@ define([], function () {
     });
     $field.find('.nsd-table-rows').html(rowsHtml);
     $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+    this._syncTableSelectAll($field);
     // Single dispatch for the whole reload so dependents/summary/onChange see
     // the latest rows; a no-op when the committed rows did not change.
     this._dispatchTableFieldChange(field.name);
@@ -2345,13 +2552,13 @@ define([], function () {
         return self.setValue(n, v, o);
       },
       getTableValue: function (table, col, idx) {
-        const arr = self.getValue(table);
+        const arr = self._tableValueSource(table);
         if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return null;
         const row = arr[idx];
         return row ? row[col] : null;
       },
       setTableValue: function (table, col, val, idx) {
-        const arr = self.getValue(table);
+        const arr = self._tableValueSource(table);
         if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return self;
         const copy = arr.slice();
         const row = Object.assign({}, copy[idx] || {});
@@ -2373,6 +2580,26 @@ define([], function () {
     }
     if (extra) Object.assign(base, extra);
     return base;
+  };
+
+  /**
+   * The rows a table-scoped ctx reads and writes. A selection-effective table
+   * reads its committed DOM rows - the only place the per-row `selected` flags
+   * live - once its rows are mounted, so a cell-level write keeps every flag
+   * and its true index. While the table is still being built (its column
+   * resolvers run before the markup is mounted) it keeps reading the working
+   * value, exactly as before.
+   */
+  EntryDialog.prototype._tableValueSource = function (tableName) {
+    if (tableName == null) return null;
+    const field = this._getLayoutField(String(tableName));
+    const mode = field && field.type === 'table' ? this._tableModes(field) : null;
+    if (mode && mode.selectable) {
+      const $field = this._findTableField(tableName);
+      if ($field.length && $field.find('.nsd-table-rows .nsd-table-row').length) return this._readTableRows($field);
+    }
+    const value = this.getValue(String(tableName));
+    return Array.isArray(value) ? value : null;
   };
 
   EntryDialog.prototype._resolveProp = function (prop, ctx) {
@@ -2561,8 +2788,13 @@ define([], function () {
       const $field = findByName($editor.find('.nsd-table-field')).first();
       if ($field.length) {
         const cols = Array.isArray(field.columns) ? field.columns : [];
+        // A rejected table write restores the values AND the selection flags of
+        // the state right before the write (even when the rejected replacement
+        // reordered the rows).
+        const snapshot = self._tableRollbackSnapshots[fieldName];
+        delete self._tableRollbackSnapshots[fieldName];
         let rowsHtml = '';
-        const rowsArr = Array.isArray(prevValue) ? prevValue : [];
+        const rowsArr = Array.isArray(snapshot) ? snapshot : Array.isArray(prevValue) ? prevValue : [];
         rowsArr.forEach(function (entry) {
           rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false);
         });
@@ -2576,6 +2808,7 @@ define([], function () {
           if (!$field.find('.nsd-table-empty').length)
             $field.find('.nsd-table-rows').html('<div class="nsd-table-empty">No records available.</div>');
         }
+        self._syncTableSelectAll($field);
       }
     }
   };
@@ -2652,34 +2885,50 @@ define([], function () {
       const tf = tableConfig[ti];
       const $tf = this._$editor.find(`[data-field-name="${tf.name}"].nsd-table-field`).first();
       if (!$tf.length) continue;
+      const mode = this._tableModes(tf);
+      // A selection-effective table validates only the rows it returns; a table
+      // with an inline column validates every non-empty row (both resolve each
+      // column's `required`, so a function-valued one gates Save too). Every
+      // other table keeps the legacy literal `col.required === true` gate on
+      // every non-empty row.
+      const resolvesRequired = mode.selectable || this._hasInlineColumn(mode, tf.columns);
       const rows = [];
-      $tf.find('.nsd-table-rows .nsd-table-row-value').each(function () {
-        let entry = {};
-        try {
-          entry = JSON.parse(self.$(this).val() || '{}');
-        } catch (e) {
-          entry = {};
-        }
-        rows.push(entry);
+      this._readTableRows($tf).forEach(function (row, index) {
+        if (self._tableRowHasValue(row, mode.selectable)) rows.push({ row: row, index: index });
       });
-      const nonEmpty = rows.filter(function (r) {
-        return Object.keys(r).some(function (k) {
-          return r[k] !== undefined && r[k] !== '';
-        });
-      });
+      const targets = mode.selectable
+        ? rows.filter(function (entry) {
+            return entry.row.selected === true;
+          })
+        : rows;
       let invalid = null;
-      for (let ri = 0; ri < nonEmpty.length && !invalid; ri++) {
+      for (let ri = 0; ri < targets.length && !invalid; ri++) {
+        const target = targets[ri];
         for (const col of tf.columns || []) {
-          if (col.required === true) {
-            const v = nonEmpty[ri][this._colKey(col)];
-            if (v === undefined || v === '') {
-              invalid = { label: tf.label || tf.name, colLabel: col.label || this._colKey(col) };
-              break;
-            }
+          const dk = this._colKey(col);
+          let isRequired;
+          if (resolvesRequired) {
+            const colCtx = this._buildCtx({
+              table: tf.name,
+              column: col.name,
+              rowIndex: target.index,
+              value: target.row[dk],
+            });
+            const colVisible = col.visible == null ? true : this._resolveProp(col.visible, colCtx);
+            if (!colVisible) continue;
+            isRequired = this._resolveProp(col.required, colCtx) === true;
+          } else {
+            isRequired = col.required === true;
+          }
+          if (!isRequired) continue;
+          const v = target.row[dk];
+          if (v === undefined || v === '') {
+            invalid = { label: tf.label || tf.name, colLabel: col.label || dk };
+            break;
           }
         }
       }
-      if (!invalid && tf.required === true && nonEmpty.length === 0) {
+      if (!invalid && tf.required === true && targets.length === 0) {
         invalid = { label: tf.label || tf.name, colLabel: '' };
       }
       if (invalid) {
@@ -2765,26 +3014,28 @@ define([], function () {
     });
 
     // Save table fields (arrays of row objects): read the committed hidden row
-    // values; rows with no values at all are dropped
+    // values; rows with no values at all are dropped. A selection-effective
+    // table returns only its checked rows, each carrying `selected: true`;
+    // every other table returns every non-empty row unchanged.
     this._$editor.find('.nsd-table-field').each(function () {
       const fieldName = self.$(this).data('field-name');
-      const rows = [];
-      self
-        .$(this)
-        .find('.nsd-table-rows .nsd-table-row-value')
-        .each(function () {
-          let entry = {};
-          try {
-            entry = JSON.parse(self.$(this).val() || '{}');
-          } catch (e) {
-            entry = {};
-          }
-          const hasValue = Object.keys(entry).some(function (k) {
-            return entry[k] !== undefined && entry[k] !== '';
-          });
-          if (hasValue) rows.push(entry);
+      const tf = self._getLayoutField(fieldName);
+      const mode = self._tableModes(tf);
+      const rows = self._readTableRows(self.$(this)).filter(function (row) {
+        return self._tableRowHasValue(row, mode.selectable);
+      });
+      if (!mode.selectable) {
+        updatedData[fieldName] = rows;
+        return;
+      }
+      const checked = rows
+        .filter(function (row) {
+          return row.selected === true;
+        })
+        .map(function (row) {
+          return Object.assign({}, row, { selected: true });
         });
-      updatedData[fieldName] = rows;
+      updatedData[fieldName] = checked;
     });
 
     return this._resolveCommit(updatedData);
