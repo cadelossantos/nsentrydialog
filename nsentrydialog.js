@@ -210,6 +210,9 @@ define([], function () {
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
     .nsd-table-cell.nsd-table-select-cell { flex: 0 0 34px; padding: 0; display: flex; align-items: center; justify-content: center; }
     .nsd-table-select-all, .nsd-table-row-select { margin: 0; cursor: pointer; }
+    .nsd-table-search { width: 100%; padding: 6px 8px; font-size: 12px; border: none; border-bottom: 1px solid var(--border); box-sizing: border-box; outline: none; background: transparent; }
+    .nsd-table-search:focus { border-bottom-color: var(--accent); }
+    .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
     .nsd-table-rows .nsd-table-row:not(.active) .nsd-table-row-cells { flex: 1 1 0; }
@@ -328,6 +331,8 @@ define([], function () {
     // they cannot false-positive.
     this._$editor.on(`input${this.ns} change${this.ns}`, 'input, select, textarea, .nsd-tag-input', function () {
       const $el = self.$(this);
+      // The table search box filters rows only - it changes no value.
+      if ($el.hasClass('nsd-table-search')) return;
       // A live cell of an inline table commits (and dirties) through its own
       // auto-commit, so a rejected edit leaves the dialog clean.
       if (self._isInlineCellControl($el)) return;
@@ -380,7 +385,7 @@ define([], function () {
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
-          self._syncTableSelectAll($row.closest('.nsd-table-field'));
+          self._applyTableFilter($row.closest('.nsd-table-field'));
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -406,7 +411,7 @@ define([], function () {
       const $field = $row.closest('.nsd-table-field');
       if (!hasValue) {
         $row.remove();
-        self._syncTableSelectAll($field);
+        self._applyTableFilter($field);
       } else {
         self._rerenderTableRow($row, false);
       }
@@ -418,7 +423,7 @@ define([], function () {
       self.$(this).closest('.nsd-table-row').remove();
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
-      if ($field.length) self._syncTableSelectAll($field);
+      if ($field.length) self._applyTableFilter($field);
       if ($field.length) self._dispatchTableFieldChange($field.data('field-name'));
     });
 
@@ -473,7 +478,7 @@ define([], function () {
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
-          self._syncTableSelectAll($field);
+          self._applyTableFilter($field);
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -497,7 +502,7 @@ define([], function () {
       );
       $newRow.find('.nsd-table-row-value').val('{}');
       $field.find('.nsd-table-rows').append($newRow);
-      self._syncTableSelectAll($field);
+      self._applyTableFilter($field);
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
     });
@@ -705,6 +710,14 @@ define([], function () {
       $input.val(parsed === '' ? '' : self._formatTime(parsed, field));
     });
 
+    // Table search (literal `search: true`): filter the rows on every keystroke.
+    this._$editor.on(`input${this.ns}`, '.nsd-table-search', function () {
+      const $field = self.$(this).closest('.nsd-table-field');
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.data('field-name'))).search) return;
+      self._applyTableFilter($field);
+    });
+
     // Live per-cell table validation: a column's validate runs the moment a cell
     // is edited (not just on OK). Invalid edits silently revert + flag the row.
     // A live cell of an inline table auto-commits instead (its own commit runs
@@ -844,10 +857,9 @@ define([], function () {
     this._renderFormFields(fieldsContainer, formLayout, data);
     this._initTagInputs(this._$editor);
 
-    // The select-all checkbox reflects the mounted rows' flags (a resolver
-    // reading a table below never sees this, but the checkboxes must).
+    // The select-all checkbox and the search filter read the mounted rows.
     this._$editor.find('.nsd-table-field').each(function () {
-      self._syncTableSelectAll(self.$(this));
+      self._applyTableFilter(self.$(this));
     });
 
     this._centerEditor();
@@ -1127,6 +1139,11 @@ define([], function () {
         const tableWidthStyle = field.width != null ? `width:${Number(field.width)}px;` : 'width:100%;';
         const rowsArr = Array.isArray(value) ? value : [];
         let tableHtml = `<div class="nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
+        // The search box sits above the scroll container (so it survives every
+        // row rebuild) and is never filtered itself.
+        if (tableMode.search) {
+          tableHtml += `<input type="text" class="nsd-table-search" placeholder="Search..." autocomplete="off">`;
+        }
         const scrollMinCss = field.minHeight != null ? `min-height:${Number(field.minHeight)}px;` : '';
         const scrollMaxCss = field.maxHeight != null ? `max-height:${Number(field.maxHeight)}px;overflow-y:auto;` : '';
         const scrollStyle = scrollMinCss || scrollMaxCss ? ` style="${scrollMinCss}${scrollMaxCss}"` : '';
@@ -1162,7 +1179,11 @@ define([], function () {
         for (let ri = 0; ri < rowsArr.length; ri++) {
           tableHtml += this._buildTableRowHtml(tableCols, rowsArr[ri], field, false, ri);
         }
-        tableHtml += `</div></div>`;
+        tableHtml += `</div>`;
+        if (tableMode.search) {
+          tableHtml += `<div class="nsd-table-no-matches" style="display:none;">No matches.</div>`;
+        }
+        tableHtml += `</div>`;
         if (!isTableReadonly && field.allowAdd !== false) {
           tableHtml += `<div class="nsd-table-add-row">+ Add row</div>`;
         }
@@ -1332,6 +1353,8 @@ define([], function () {
         if (isReadonly && !isLiveTable)
           $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', 'none').css('opacity', '0.6');
         else $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', '').css('opacity', '');
+        // The table search box is always usable, whatever the table's props.
+        $wrapper.find('.nsd-table-search').css('pointer-events', '').css('opacity', '');
         const $label = $wrapper.find('.nsd-editor-label');
         if ($label.length) {
           const required = self._resolveProp(field.required, ctx) === true;
@@ -1723,6 +1746,63 @@ define([], function () {
   };
 
   /**
+   * A table row's displayed text for the search filter: static cells by their
+   * text, single-select cells by their label, live controls by their current
+   * value, checkbox cells as yes/no. The selection column is excluded.
+   */
+  EntryDialog.prototype._tableRowSearchText = function ($row) {
+    const self = this;
+    const parts = [];
+    $row.find('.nsd-table-row-cells .nsd-table-cell').each(function () {
+      const $cell = self.$(this);
+      if ($cell.hasClass('nsd-table-select-cell')) return;
+      const $checkbox = $cell.find('input[type="checkbox"]');
+      if ($checkbox.length) parts.push($checkbox.prop('checked') ? 'yes' : 'no');
+      $cell.find('input, textarea, select').each(function () {
+        if (this.type === 'checkbox' || this.type === 'hidden') return;
+        parts.push(String(self.$(this).val() == null ? '' : self.$(this).val()));
+      });
+      const $static = $cell.find('.nsd-table-static');
+      if ($static.length) parts.push($static.text());
+      const $label = $cell.find('.nsd-select-label');
+      if ($label.length) parts.push($label.text());
+    });
+    return parts.join(' ').toLowerCase();
+  };
+
+  /**
+   * Apply the table's search query to its rows. A non-matching row is marked
+   * `nsd-row-filtered` and hidden - never removed, so Save, dispatch and the row
+   * indices keep working - except the row currently being edited. Matching is
+   * computed for every row, so the "No matches" line is about matches rather
+   * than visibility. Also refreshes the header select-all state, so it runs
+   * after every rows rebuild and every row addition or removal.
+   */
+  EntryDialog.prototype._applyTableFilter = function ($field) {
+    if (!$field || !$field.length) return;
+    const mode = this._tableModes(this._getLayoutField(String($field.data('field-name'))));
+    const $query = $field.find('.nsd-table-search').first();
+    if (mode.search && $query.length) {
+      const self = this;
+      const query = String($query.val() == null ? '' : $query.val())
+        .trim()
+        .toLowerCase();
+      let matches = 0;
+      $field.find('.nsd-table-rows .nsd-table-row').each(function () {
+        const $row = self.$(this);
+        const isMatch = query === '' || self._tableRowSearchText($row).indexOf(query) !== -1;
+        if (isMatch) matches += 1;
+        // The row being edited stays visible, so it is never marked filtered.
+        const isFiltered = !isMatch && !$row.hasClass('active');
+        $row.toggleClass('nsd-row-filtered', isFiltered);
+        $row.css('display', isFiltered ? 'none' : '');
+      });
+      $field.find('.nsd-table-no-matches').toggle(query !== '' && matches === 0);
+    }
+    this._syncTableSelectAll($field);
+  };
+
+  /**
    * True when a supplied table value carries the same selection flags as the
    * committed rows, so an identical-values replacement that only changes (or
    * drops) the flags still repaints the checkboxes.
@@ -1801,7 +1881,7 @@ define([], function () {
     const entry = this._readTableRowValue($row);
     const $field = $row.closest('.nsd-table-field');
     $row.replaceWith(this._buildTableRowHtml(cfg.columns, entry, cfg.field, active));
-    this._syncTableSelectAll($field);
+    this._applyTableFilter($field);
   };
 
   /**
@@ -2549,7 +2629,7 @@ define([], function () {
         }, this);
         $field.find('.nsd-table-rows').html(rowsHtml);
         $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
-        this._syncTableSelectAll($field);
+        this._applyTableFilter($field);
       }
     } else {
       // text / textarea / numeric / date / datetime: write the input value.
@@ -2672,7 +2752,7 @@ define([], function () {
     });
     $field.find('.nsd-table-rows').html(rowsHtml);
     $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
-    this._syncTableSelectAll($field);
+    this._applyTableFilter($field);
     // Single dispatch for the whole reload so dependents/summary/onChange see
     // the latest rows; a no-op when the committed rows did not change. An
     // in-flight inline commit publishes once itself, so the rebuild it triggers
@@ -2986,7 +3066,7 @@ define([], function () {
           if (!$field.find('.nsd-table-empty').length)
             $field.find('.nsd-table-rows').html('<div class="nsd-table-empty">No records available.</div>');
         }
-        self._syncTableSelectAll($field);
+        self._applyTableFilter($field);
       }
     }
   };
