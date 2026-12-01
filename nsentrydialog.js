@@ -718,6 +718,10 @@ define([], function () {
       const $input = self.$(this);
       const raw = $input.val().replace(/,/g, '');
       $input.val(raw);
+      // Focusing only strips grouping commas - that is not an edit, so a cell's
+      // accepted baseline follows the stripped text (the Enter fallback compares
+      // against it).
+      if ($input.closest('.nsd-table-cell').length) $input.data('nsdCellBaseline', raw);
     });
 
     this._$editor.on('blur', '.nsd-number-field', function () {
@@ -1513,9 +1517,11 @@ define([], function () {
     let jsonStr = JSON.stringify(entry || {});
     // The committed row lives in an attribute, so an '&' must be escaped too -
     // otherwise a seed 'A &amp; B' decodes to 'A & B' and the first reload reports a
-    // change. Only a table that opted into a new option gets that; an ordinary
-    // table keeps exactly its current attribute.
-    if (mode.inlineTable || mode.search) jsonStr = jsonStr.replace(/&/g, '&amp;');
+    // change. Only a table that ACTUALLY opted into a new option gets that: effective
+    // selection, a real inline column, or search. A plain literal-readonly table (no
+    // inline column, no search) keeps exactly its pre-feature attribute.
+    const escapesAmpersand = mode.selectable || this._hasInlineColumn(mode, columns) || mode.search;
+    if (escapesAmpersand) jsonStr = jsonStr.replace(/&/g, '&amp;');
     jsonStr = jsonStr
       .replace(/'/g, '&#39;')
       .replace(/</g, '&lt;')
@@ -2172,6 +2178,8 @@ define([], function () {
         // painted.
         $wrapper.find('.nsd-select-value').val(prevStr);
       }
+      // A live inline cell's baseline follows the restored value.
+      if (isInlineCell) this._recordCellBaseline($el);
       $row.addClass('nsd-field-invalid');
       return;
     }
@@ -2204,6 +2212,9 @@ define([], function () {
         $ctrl.val(prevVal != null ? String(prevVal) : '');
       }
     }
+    // A live inline cell's baseline follows the restored value, so Enter after a
+    // rejected edit sees the control as unedited again.
+    if (isInlineCell) this._recordCellBaseline($el);
     $row.addClass('nsd-field-invalid');
   };
 
@@ -2260,12 +2271,31 @@ define([], function () {
     if (!$el || !$el.length) return false;
     const $ctrl = $el.is('input, textarea, select') ? $el : $el.find('input, textarea, select').first();
     if (!$ctrl.length) return false;
+    // The baseline is the control's last ACCEPTED display value (recorded after a
+    // commit or a revert); until one is recorded it is the value the control was
+    // rendered with. Comparing display values keeps a rendered format (a datetime
+    // without seconds, a grouped number) from looking like an edit.
+    const baseline = $ctrl.data('nsdCellBaseline');
     if (($ctrl.attr('type') || '') === 'checkbox') {
-      return $ctrl.prop('checked') !== $ctrl.prop('defaultChecked');
+      const accepted = baseline === undefined ? $ctrl.prop('defaultChecked') : baseline === true || baseline === 'true';
+      return $ctrl.prop('checked') !== accepted;
     }
+    const accepted = baseline === undefined ? $ctrl.prop('defaultValue') : baseline;
     const current = $ctrl.val();
-    const rendered = $ctrl.prop('defaultValue');
-    return String(current == null ? '' : current) !== String(rendered == null ? '' : rendered);
+    return String(current == null ? '' : current) !== String(accepted == null ? '' : accepted);
+  };
+
+  /**
+   * Record a control's current display value as its accepted baseline, after an
+   * accepted inline commit or a successful revert, so the Enter fallback compares
+   * against the last committed value instead of the initial render.
+   */
+  EntryDialog.prototype._recordCellBaseline = function ($el) {
+    if (!$el || !$el.length) return;
+    const $ctrl = $el.is('input, textarea, select') ? $el : $el.find('input, textarea, select').first();
+    if (!$ctrl.length) return;
+    if (($ctrl.attr('type') || '') === 'checkbox') $ctrl.data('nsdCellBaseline', $ctrl.prop('checked') === true);
+    else $ctrl.data('nsdCellBaseline', String($ctrl.val() == null ? '' : $ctrl.val()));
   };
 
   /**
@@ -2342,6 +2372,10 @@ define([], function () {
       // The single publication of this edit, after the callback returned. A rejected
       // publish consumes the snapshot to roll back.
       if ($field.length) this._dispatchTableFieldChange(tableName);
+      // The accepted commit moves the control's baseline to what it now shows (a
+      // rebuild inside the callback re-rendered it, and the new control starts from
+      // its rendered value).
+      this._recordCellBaseline($el);
     } finally {
       this._inlinePublication = wasPublishing;
       if (snapshotKey != null) delete this._tableRollbackSnapshots[snapshotKey];
@@ -2815,9 +2849,10 @@ define([], function () {
           this._tableRollbackSnapshots[String(fieldName)] = this._readTableRows($field);
         }
         let rowsHtml = '';
-        // Opted-in tables rebuild rows with their index so column resolvers see the
-        // same ctx.rowIndex the initial render gives them.
-        const passRowIndex = isSelectable || this._hasInlineColumn(mode, cols);
+        // Opted-in tables (selection, a real inline column, or search) rebuild rows
+        // with their index so column resolvers see the same ctx.rowIndex the initial
+        // render gives them.
+        const passRowIndex = isSelectable || this._hasInlineColumn(mode, cols) || mode.search;
         rowsArr.forEach(function (entry, index) {
           rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         }, this);
@@ -2941,7 +2976,8 @@ define([], function () {
     if (rows.length === 0 && (isTableReadonly || field.allowAdd === false)) {
       rowsHtml += '<div class="nsd-table-empty">No records available.</div>';
     }
-    const passRowIndex = this._hasInlineColumn(this._tableModes(field), cols);
+    const rebuildMode = this._tableModes(field);
+    const passRowIndex = this._hasInlineColumn(rebuildMode, cols) || rebuildMode.search;
     rows.forEach(function (entry, index) {
       rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
     });
@@ -3284,7 +3320,8 @@ define([], function () {
         delete self._tableRollbackSnapshots[fieldName];
         let rowsHtml = '';
         const rowsArr = Array.isArray(snapshot) ? snapshot : Array.isArray(prevValue) ? prevValue : [];
-        const passRowIndex = self._hasInlineColumn(self._tableModes(field), cols);
+        const rollbackMode = self._tableModes(field);
+        const passRowIndex = self._hasInlineColumn(rollbackMode, cols) || rollbackMode.search;
         rowsArr.forEach(function (entry, index) {
           rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         });
