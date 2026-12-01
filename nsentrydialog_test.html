@@ -633,6 +633,8 @@
       }
 
       // ---- Demo: search on a default (interactive) editable table ----
+      // The table is wider than the dialog, so it scrolls horizontally - drag the bottom
+      // scrollbar (or shift+wheel) to reach Notes, Due, Priority, Team, Total, Ref and Bin.
       function openSearch() {
 	      let searchCount = 0;
 	      const layout = {
@@ -651,9 +653,16 @@
 					      { name: 'step', label: 'Step', type: 'text', width: 160, required: true },
 					      { name: 'owner', label: 'Owner', type: 'select', width: 140,
 						      options: [ { id: 'ann', text: 'Ann' }, { id: 'bo', text: 'Bo' }, { id: 'cy', text: 'Cy' } ] },
-					      { name: 'note', label: 'Note', type: 'textarea' }
+					      { name: 'note', label: 'Note', type: 'textarea' },
+					      { name: 'notes', label: 'Notes', type: 'text', width: 200 },
+					      { name: 'due', label: 'Due', type: 'date', width: 140 },
+					      { name: 'priority', label: 'Priority', type: 'integer', width: 100 },
+					      { name: 'team', label: 'Team', type: 'text', width: 150 },
+					      { name: 'total', label: 'Total', type: 'currency', width: 120 },
+					      { name: 'ref', label: 'Ref', type: 'text', width: 160 },
+					      { name: 'bin', label: 'Bin', type: 'text', width: 110 }
 				      ],
-				      rowInit: () => ({ owner: 'ann' }),
+				      rowInit: () => ({ owner: 'ann', team: 'ann', priority: 3 }),
 				      onChange: (ctx) => {
 					      searchCount += 1;
 					      ctx.setValue('searchCount', String(searchCount));
@@ -669,12 +678,18 @@
 		      searchCount: '0',
 		      filter: '',
 		      steps: [
-			      { step: 'Inspect', owner: 'ann', note: 'dock gate' },
-			      { step: 'Weigh', owner: 'bo', note: 'scale 2' },
-			      { step: 'Pack', owner: 'cy', note: 'cartons' },
-			      { step: 'Label', owner: 'ann', note: 'printer' },
-			      { step: 'Scan', owner: 'bo', note: 'scanner' },
-			      { step: 'Ship', owner: 'cy', note: 'truck bay' }
+			      { step: 'Inspect', owner: 'ann', note: 'dock gate',
+				      notes: 'check seals', due: '2026-12-10', priority: 2, team: 'ann', total: 40, ref: 'S-01', bin: 'A-01' },
+			      { step: 'Weigh', owner: 'bo', note: 'scale 2',
+				      notes: 'tare first', due: '2026-12-10', priority: 1, team: 'bo', total: 15, ref: 'S-02', bin: 'A-02' },
+			      { step: 'Pack', owner: 'cy', note: 'cartons',
+				      notes: 'double wall', due: '2026-12-11', priority: 3, team: 'cy', total: 60, ref: 'S-03', bin: 'B-01' },
+			      { step: 'Label', owner: 'ann', note: 'printer',
+				      notes: 'two copies', due: '2026-12-11', priority: 3, team: 'ann', total: 5, ref: 'S-04', bin: 'B-02' },
+			      { step: 'Scan', owner: 'bo', note: 'scanner',
+				      notes: 'handheld', due: '2026-12-12', priority: 2, team: 'bo', total: 12.5, ref: 'S-05', bin: 'C-01' },
+			      { step: 'Ship', owner: 'cy', note: 'truck bay',
+				      notes: 'bay 3', due: '2026-12-12', priority: 1, team: 'cy', total: 88, ref: 'S-06', bin: 'C-02' }
 		      ]
 	      };
 	      openDemo(layout, data);
