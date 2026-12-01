@@ -251,6 +251,20 @@ define([], function () {
     .nsd-table-add-row { text-align: center; padding: 5px; font-size: 12px; color: var(--accent); cursor: pointer; border-top: 1px dashed var(--border); border-radius: 0 0 3px 3px; }
     .nsd-table-empty { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-add-row:hover { background: var(--accent-bg); }
+    /* Inline (live) tables only. Their header band is stretched to the body rows' width,
+       its cells share one height and never wrap unevenly, live controls keep the header's
+       text inset, and nothing paints outside its cell. Every rule is scoped to
+       .nsd-table-inline, so any other table renders exactly as before. */
+    .nsd-table-inline .nsd-table-header { background: var(--code-bg); border-radius: 3px 3px 0 0; }
+    .nsd-table-inline .nsd-table-header .nsd-table-row { align-items: stretch; }
+    .nsd-table-inline .nsd-table-header .nsd-table-cell { display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
+    .nsd-table-inline .nsd-table-head-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nsd-table-inline .nsd-table-cell .nsd-table-checkbox { height: auto; margin: 0; }
+    .nsd-table-inline .nsd-table-cell .nsd-tag-dropdown { min-width: 0; max-width: 100%; }
+    .nsd-table-inline .nsd-table-cell > input,
+    .nsd-table-inline .nsd-table-cell > textarea { margin: 0 1px; max-width: calc(100% - 2px); resize: none; }
+    .nsd-table-inline .nsd-table-cell .nsd-date-wrapper { width: calc(100% - 2px); margin: 0 1px; }
+    .nsd-table-inline .nsd-table-cell .nsd-select-label { padding-left: 3px; padding-right: 3px; }
     .nsd-summary-warn { font-size: 11px; color: #ef4444; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: help; max-width: 100%; }
     .nsd-tag-option-name { min-width: 0; }
     .nsd-tag-option-name.is-conflict { color: #ef4444; font-weight: 600; }
@@ -1200,7 +1214,11 @@ define([], function () {
         const tableMode = this._tableModes(field);
         const tableWidthStyle = field.width != null ? `width:${Number(field.width)}px;` : 'width:100%;';
         const rowsArr = Array.isArray(value) ? value : [];
-        let tableHtml = `<div class="nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
+        // A table with a live inline column opts into the header/control alignment rules
+        // (.nsd-table-inline). Every other table keeps its exact markup and CSS.
+        const isInlineTable = this._hasInlineColumn(tableMode, tableCols);
+        const tableClass = `nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}${isInlineTable ? ' nsd-table-inline' : ''}`;
+        let tableHtml = `<div class="${tableClass}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
         // The search box sits above the scroll container (so it survives every
         // row rebuild) and is never filtered itself.
         if (tableMode.search) {
@@ -1210,10 +1228,25 @@ define([], function () {
         const scrollMaxCss = field.maxHeight != null ? `max-height:${Number(field.maxHeight)}px;overflow-y:auto;` : '';
         const scrollStyle = scrollMinCss || scrollMaxCss ? ` style="${scrollMinCss}${scrollMaxCss}"` : '';
         tableHtml += `<div class="nsd-table-scroll"${scrollStyle}>`;
+        // An inline table's header row carries the same width total as the body rows
+        // (`width:max(100%, colsTotal)`), so its band never ends early when every column
+        // has a literal width. The total uses the same expression as the header cells'
+        // own flex basis below. Ordinary tables emit exactly the previous header markup.
+        let headerWidthStyle = '';
+        if (isInlineTable) {
+          let headerColsTotal = tableMode.selectable ? TABLE_SELECT_COLUMN_WIDTH : 0;
+          for (let ci = 0; ci < tableCols.length; ci++) {
+            const hcol = tableCols[ci];
+            const colVisible = hcol.visible == null ? true : this._resolveProp(hcol.visible, this._buildCtx());
+            if (!colVisible) continue;
+            headerColsTotal += hcol.width != null ? Number(hcol.width) : TABLE_COLUMN_MIN_WIDTH;
+          }
+          headerWidthStyle = ` style="width:max(100%,${headerColsTotal}px);"`;
+        }
         // Header (sticky within the scroll container)
         tableHtml += `
           <div class="nsd-table-header">
-            <div class="nsd-table-row">`;
+            <div class="nsd-table-row"${headerWidthStyle}>`;
         if (tableMode.selectable) {
           tableHtml += `<div class="nsd-table-cell nsd-table-select-cell"><input type="checkbox" class="nsd-table-select-all" title="Select all" aria-label="Select all"></div>`;
         }
@@ -1223,13 +1256,14 @@ define([], function () {
           const colVisible = hcol.visible == null ? true : this._resolveProp(hcol.visible, colCtx);
           if (!colVisible) continue;
           const colRequired = this._resolveProp(hcol.required, colCtx) === true;
+          const headLabelHtml = `${escapeHtml(hcol.label || hcol.key)}${colRequired && !isTableReadonly ? ' <span class="nsd-field-required">*</span>' : ''}`;
           const hStyle =
             hcol.width != null
               ? `flex:0 0 ${Number(hcol.width)}px;`
               : `flex:1 1 0;min-width:${TABLE_COLUMN_MIN_WIDTH}px;`;
           tableHtml += `
             <div class="nsd-table-cell nsd-table-head" style="${hStyle}${this._isNumericType(hcol.type) ? 'text-align:right;' : ''}${hcol.type === 'checkbox' ? 'text-align:center;' : ''}">
-              ${escapeHtml(hcol.label || hcol.key)}${colRequired && !isTableReadonly ? ' <span class="nsd-field-required">*</span>' : ''}
+              ${isInlineTable ? `<span class="nsd-table-head-label">${headLabelHtml}</span>` : headLabelHtml}
             </div>`;
         }
         tableHtml += `</div></div>`;
