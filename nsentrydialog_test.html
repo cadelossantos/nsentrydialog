@@ -858,15 +858,49 @@
       }
 
       // ---- Demo: one table that is both selectable and inline-editable ----
-      // The table is wider than the dialog, so it scrolls horizontally - drag the bottom
+      // The table holds 300 rows (L-1001..L-1300). Its maxHeight of 360 keeps the dialog a
+      // sane size, so the table body scrolls vertically and the sticky header stays in view.
+      // It is also wider than the dialog, so it scrolls horizontally - drag the bottom
       // scrollbar (or shift+wheel) to reach Notes, Due, Priority, Owner, Total and Ref.
-      // Try: tick / untick the row checkboxes (the header box ticks every visible row),
-      // then edit a Name, Qty, Status, Notes, Due, Priority or Ref cell and tab out - each
+      // Try: tick / untick the row checkboxes. The header box acts on the whole table, not
+      // only the rows on screen: it ticks all 300, and since L-1002, L-1004 and every 50th row
+      // are seeded checked, it starts in the partial state. (This table sets no `search: true`,
+      // so there is no search box here - see the search demo above.)
+      // Then edit a Name, Qty, Status, Notes, Due, Priority or Ref cell and tab out - each
       // edit auto-commits and bumps the onChange count and the published value above the
       // table. Type a negative Qty to watch the cell revert. Save returns ONLY the checked
       // rows, with their edited values and selected: true, in the status panel below.
       function openBoth() {
 	      let tickCount = 0;
+
+	      // 300 deterministic rows: names, statuses, owners and notes cycle, qty and price
+	      // derive from the index, and the due dates step through four weeks of December.
+	      // L-1002, L-1004 and every 50th row (L-1050, L-1100, ...) start checked, so the
+	      // header box shows the partial state right away.
+	      const names = [ 'Bracket', 'Housing', 'Gasket', 'Shaft', 'Washer' ];
+	      const statuses = [ 'open', 'hold', 'closed' ];
+	      const owners = [ 'ann', 'bo', 'cy', 'dee' ];
+	      const notes = [ 'plain steel', 'check the fit', 'spare set', 'urgent rework', '' ];
+	      const orders = [];
+	      for (let i = 0; i < 300; i += 1) {
+		      const rowNo = i + 1;
+		      const qty = (i % 9) + 1;
+		      const price = ((i % 12) + 1) * 2.5;
+		      orders.push({
+			      code: `L-${1000 + rowNo}`,
+			      name: names[i % names.length],
+			      qty,
+			      status: statuses[i % statuses.length],
+			      price,
+			      notes: notes[i % notes.length],
+			      due: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`,
+			      priority: (i % 3) + 1,
+			      owner: owners[i % owners.length],
+			      total: Math.round(qty * price * 100) / 100,
+			      ref: `R-${String(rowNo).padStart(4, '0')}`,
+			      selected: rowNo === 2 || rowNo === 4 || rowNo % 50 === 0
+		      });
+	      }
 
 	      const layout = {
 		      columns: 3,
@@ -875,7 +909,7 @@
 			      { name: 'tickCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
 			      { name: 'tickPayload', label: 'Last published value', type: 'text', readonly: true, colspan: 2 },
 			      { name: 'orders', label: 'Orders (readonly + selectable + live cells)', type: 'table', colspan: 3, break: true,
-				      readonly: true, selectable: true,
+				      readonly: true, selectable: true, maxHeight: 360,
 				      columns: [
 					      { name: 'code', label: 'Code', type: 'text', width: 100 },
 					      { name: 'name', label: 'Name (live)', type: 'text', width: 180, readonly: false },
@@ -907,18 +941,7 @@
 	      const data = {
 		      tickCount: '0',
 		      tickPayload: '(no publication yet)',
-		      orders: [
-			      { code: 'L-1001', name: 'Bracket', qty: 4, status: 'open', price: 12.5,
-				      notes: 'plain steel', due: '2026-12-10', priority: 2, owner: 'ann', total: 50, ref: 'R-01' },
-			      { code: 'L-1002', name: 'Housing', qty: 2, status: 'hold', price: 30, selected: true,
-				      notes: 'check the fit', due: '2026-12-11', priority: 1, owner: 'bo', total: 60, ref: 'R-02' },
-			      { code: 'L-1003', name: 'Gasket', qty: 10, status: 'open', price: 1.25,
-				      notes: 'spare set', due: '2026-12-12', priority: 3, owner: 'cy', total: 12.5, ref: 'R-03' },
-			      { code: 'L-1004', name: 'Shaft', qty: 1, status: 'closed', price: 88, selected: true,
-				      notes: 'urgent rework', due: '2026-12-13', priority: 2, owner: 'ann', total: 88, ref: 'R-04' },
-			      { code: 'L-1005', name: 'Washer', qty: 25, status: 'open', price: 0.4,
-				      notes: '', due: '2026-12-14', priority: 3, owner: 'bo', total: 10, ref: 'R-05' }
-		      ]
+		      orders
 	      };
 	      openDemo(layout, data);
       }
