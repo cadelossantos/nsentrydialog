@@ -234,14 +234,19 @@ define([], function () {
     .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
     /* Tables with a literal search: true only: the field's label and its search
        box share one row (label left, 200px box right, vertically centered) and the
-       table starts on the next row. The box keeps its previous 8px gap below the
-       row, and the table's own margin-top is dropped because flex items do not
-       collapse margins. Every other field keeps the plain block wrapper. */
+       table always starts on its own row below them. The box keeps its previous 8px
+       gap below the row, and the table's own margin-top is dropped because flex
+       items do not collapse margins. The empty ::after item (order 1) takes a full
+       flex line of its own, so the table wraps even when an explicit px width would
+       fit beside the label; the table's flex basis stays auto, so its own inline
+       width (100% by default, or field.width px) is what it renders at. Every other
+       field keeps the plain block wrapper. */
     .nsd-field-has-search { display: flex; flex-wrap: wrap; align-items: center; }
+    .nsd-field-has-search::after { content: ''; flex: 0 0 100%; height: 0; order: 1; }
     .nsd-field-has-search > .nsd-editor-label { flex: 1 1 0; min-width: 0; margin: 0 8px 8px 0; }
     .nsd-field-has-search > .nsd-table-search { flex: 0 0 200px; margin: 0 0 8px 0; }
-    .nsd-field-has-search > .nsd-table-field { flex: 0 0 100%; margin-top: 0; }
-    .nsd-field-has-search > .nsd-field-summary { flex: 0 0 100%; }
+    .nsd-field-has-search > .nsd-table-field { flex: 0 0 auto; order: 2; margin-top: 0; }
+    .nsd-field-has-search > .nsd-field-summary { flex: 0 0 100%; order: 2; }
     .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
