@@ -35,6 +35,13 @@
     <button id="viewBtn" class="secondary">Open (View — read-only)</button>
     <button id="tableOnlyBtn" class="secondary">Open (Table only, minHeight)</button>
   </div>
+  <div class="btnrow" style="margin-top: 12px;">
+    <button id="selectableBtn">Open (Selectable rows)</button>
+    <button id="inlineBtn" class="secondary">Open (Readonly table, inline columns)</button>
+    <button id="searchBtn" class="secondary">Open (Search on editable table)</button>
+    <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
+    <button id="bothBtn" class="secondary">Open (Selectable + inline fields)</button>
+  </div>
   <div class="status" id="status">(not opened yet)</div>
 
   <script>
@@ -136,10 +143,24 @@
 				      ],
 				      rowInit: () => ({ qty: 1 }) },
 
-			      { name: 'display', label: 'Asset Log (reload empties below)', type: 'select', colspan: 3, break: true,
-				      options: [ { id: 'Details', text: 'Details' }, { id: 'Minimal', text: 'Minimal' } ],
-				      onChange: (ctx) => { ctx.setValue('assetLog', ctx.getValue('display') === 'Details' ? [{ assetCode: 'NG-1', qty: 1 }] : []); ctx.reloadOptions('assetCode'); } },
+			      { name: 'display', label: 'Asset Log (empties below; the last option skips the reload)', type: 'select', colspan: 3, break: true,
+				      options: [
+					      { id: 'Details', text: 'Details' },
+					      { id: 'Minimal', text: 'Minimal (setValue + reloadOptions)' },
+					      { id: 'NoReload', text: 'No reload (setValue([]) only)' }
+				      ],
+				      // 'NoReload' proves A6.4: a table emptied by setValue alone keeps NO placeholder
+				      // line, while both reload paths re-add "No records available.".
+				      onChange: (ctx) => {
+					      const mode = ctx.getValue('display');
+					      ctx.setValue('assetLog', mode === 'Details' ? [{ assetCode: 'NG-1', qty: 1 }] : []);
+					      if (mode !== 'NoReload') ctx.reloadOptions('assetCode');
+				      } },
+			      // View dialog only: a `view: true` layout never shows a checkbox column or a
+			      // live cell, even with literal `readonly: true` + `selectable: true`
+			      // (A1.9). `undefined` keeps the edit demo's descriptor as before.
 			      { name: 'assetLog', label: 'Asset Log (allowAdd:false — empty state on reload)', type: 'table', colspan: 3, break: true, allowAdd: false,
+				      readonly: view ? true : undefined, selectable: view ? true : undefined,
 				      columns: [
 					      { name: 'assetCode', label: 'Asset', type: 'select', width: 120, required: true,
 						      options: (ctx) => assetPool },
@@ -147,7 +168,10 @@
 				      ],
 				      rowInit: () => ({ qty: 1 }) },
 
+			      // View dialog only: literal `readonly: true` + `selectable: true` + a
+			      // `readonly: false` column, all suppressed by the view layout (A1.7, A4.4).
 			      { name: 'deps', label: 'Dependencies (task column + read-only cells)', type: 'table', colspan: 3, break: true, allowAdd: true,
+				      readonly: view ? true : undefined, selectable: view ? true : undefined,
 				      columns: [
 					      { name: 'id',    label: 'Task',  type: 'select', width: 150,
 						      options: [ { id: 'OP-10', text: '10 Op A' }, { id: 'OP-20', text: '20 Op B' },
@@ -159,7 +183,7 @@
 						      validate: (value, ctx) => value == null || value === '' || Number(value) <= 200 },
 					      { name: 'due',   label: 'Due',   type: 'date', width: 140 },
 					      { name: 'start', label: 'Start', type: 'time', width: 110 },
-					      { name: 'note',  label: 'Note',  type: 'textarea' }
+					      { name: 'note',  label: 'Note',  type: 'textarea', readonly: view ? false : undefined }
 				      ],
 				      rowInit: (ctx) => ({ qty: 1 }),
 				      validateRow: (value, ctx) => { const q = value ? value.qty : null; return q == null || Number(q) >= 1; } },
@@ -267,9 +291,646 @@
 	      }
       }
 
+      // Shared open/save wrapper for the table-feature demos below: same status-panel
+      // logging as the existing demos, so every save shows the returned valueObj.
+      function openDemo(layout, data) {
+	      try {
+		      nsd.create(layout, data, {
+			      success: function (result, valueObj) {
+				      if (result === null) logLine('[NO-SAVE CLOSE] result=' + result + ' valueObj =', valueObj);
+				      else logLine('[SAVE] result=' + result + ' valueObj =', valueObj);
+			      },
+			      failure: function (reason) {
+				      console.error('nsentrydialog failure:', reason);
+				      statusEl.textContent += '\nFAILURE: ' + String(reason && reason.message || reason);
+			      }
+		      });
+	      } catch (e) {
+		      console.error(e);
+		      statusEl.textContent += '\nEXCEPTION: ' + String(e && e.message || e);
+	      }
+      }
+
+      // ---- Demo: selectable rows (literal readonly + selectable + search) ----
+      function openSelectable() {
+	      const lanesByRoute = {
+		      A: [{ id: 'A1', text: 'A-1 Dock' }, { id: 'A2', text: 'A-2 Yard' }],
+		      B: [{ id: 'B1', text: 'B-1 Dock' }, { id: 'B2', text: 'B-2 Yard' }, { id: 'B3', text: 'B-3 Depot' }]
+	      };
+	      let pickCount = 0;
+	      // What the `mode` driver supplies: a different order, a different set of values
+	      // and one `selected` flag. The flagless variant is the same rows with every
+	      // flag dropped, so the checks must clear while the table value (and its onChange
+	      // counter) stays put.
+	      const reorderedRows = () => [
+		      { code: 'P-09', qty: 8, lane: 'B1', selected: true },
+		      { code: 'P-02', qty: 5, lane: 'A2' },
+		      { code: 'P-01', qty: 2, lane: 'A1' },
+		      { code: 'P-04', qty: 4, lane: 'B1' },
+		      { code: 'P-03', qty: 1, lane: 'A1' },
+		      { code: 'P-06', qty: 6, lane: 'A2' },
+		      { code: 'P-05', qty: 3, lane: 'B2' },
+		      { code: 'P-07', qty: 2, lane: 'B3' },
+		      { code: 'P-08', qty: 7, lane: 'A1' }
+	      ];
+	      const flaglessRows = () => reorderedRows().map(function (row) {
+		      const copy = Object.assign({}, row);
+		      delete copy.selected;
+		      return copy;
+	      });
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Selectable rows',
+		      fields: [
+			      { name: 'pickCount', label: 'Table (a) onChange count', type: 'text', readonly: true, colspan: 1 },
+			      // The value table (a) published to its onChange (flags stripped, blank rows dropped).
+			      // An unchanged write publishes nothing, so this text only moves on a real publication.
+			      { name: 'pickPayload', label: 'Table (a) last published value', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'route', label: 'Route (reloads the lane column)', type: 'select', colspan: 1,
+				      options: [ { id: 'A', text: 'Route A' }, { id: 'B', text: 'Route B' } ],
+				      onChange: (ctx) => ctx.reloadOptions('lane') },
+			      { name: 'mode', label: 'Mode (replaces rows via setValue)', type: 'select', colspan: 1,
+				      options: [
+					      { id: 'reorder', text: 'Reordered rows + flag P-09' },
+					      { id: 'flagless', text: 'Same values as reorder, flags dropped' }
+				      ],
+				      // Run `reorder` first: `flagless` supplies exactly those values, so the
+				      // equal-values shortcut must still repaint the checks (A2.11).
+				      onChange: (ctx) => ctx.setValue('pickRows', ctx.getValue('mode') === 'flagless' ? flaglessRows() : reorderedRows()) },
+			      { name: 'poke', label: 'Poke (cell-level writes)', type: 'select', colspan: 2, break: true,
+				      options: [
+					      { id: 'a-qty', text: 'Table (a): set row 1 qty = 7 (checks survive)' },
+					      { id: 'b-code', text: 'Table (b): clear row 1 code (literal required)' },
+					      { id: 'b-note', text: 'Table (b): clear row 1 note (resolver required)' }
+				      ],
+				      onChange: (ctx) => {
+					      const mode = ctx.getValue('poke');
+					      if (mode === 'a-qty') ctx.setTableValue('pickRows', 'qty', 7, 1);
+					      else if (mode === 'b-code') ctx.setTableValue('logRows', 'code', '', 1);
+					      else if (mode === 'b-note') ctx.setTableValue('logRows', 'note', '', 1);
+				      } },
+
+			      { name: 'pickRows', label: 'Pick rows (readonly + selectable + search + table required)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true, search: true, required: true, maxHeight: 160, minHeight: 120,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 110, required: true },
+					      { name: 'qty', label: 'Qty', type: 'integer', width: 80 },
+					      { name: 'lane', label: 'Lane', type: 'select', width: 140,
+						      options: (ctx) => lanesByRoute[ctx.getValue('route')] || [] }
+				      ],
+				      onChange: (ctx) => {
+					      pickCount += 1;
+					      ctx.setValue('pickCount', String(pickCount));
+					      // ctx.value is exactly what this table published: no `selected` key, no blank row.
+					      ctx.setValue('pickPayload', JSON.stringify(ctx.value));
+				      } },
+
+			      { name: 'logRows', label: 'Log rows (search only - no checkbox column)', type: 'table', colspan: 3, break: true,
+				      readonly: true, search: true,
+				      columns: [
+					      { name: 'code', label: 'Code (literal required)', type: 'text', width: 150, required: true },
+					      { name: 'note', label: 'Note (resolver required)', type: 'text', required: (ctx) => true },
+					      { name: 'qty', label: 'Qty', type: 'integer', width: 80 }
+				      ] },
+
+			      // Resolver-valued props are ignored - `selectable` and `search` are read as
+			      // literals only - so no checkbox column and no search box appear and Save
+			      // returns every non-empty row (A1.8).
+			      { name: 'resolverRows', label: 'Resolver-valued selectable/search (ignored)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      selectable: (ctx) => true, search: (ctx) => true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'qty', label: 'Qty', type: 'integer', width: 90 }
+				      ] },
+
+			      // An ordinary column named `selected` on a table without effective
+			      // selection keeps its own values: every non-empty row is returned and the
+			      // `false` row is not dropped or forced to `true` (A3.4).
+			      { name: 'selectedColRows', label: 'Ordinary selected column (no selectable)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'selected', label: 'selected (ordinary checkbox)', type: 'checkbox', width: 190 }
+				      ] }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      pickCount: '0',
+		      pickPayload: '(no publication yet)',
+		      route: 'A',
+		      mode: '',
+		      poke: '',
+		      pickRows: [
+			      { code: 'P-01', qty: 2, lane: 'A1' },
+			      { code: 'P-02', qty: 5, lane: 'A2', selected: true },
+			      { code: 'P-03', qty: 1, lane: 'A1' },
+			      { code: 'P-04', qty: 4, lane: 'B1', selected: true },
+			      { code: 'P-05', qty: 3, lane: 'B2' },
+			      { code: 'P-06', qty: 6, lane: 'A2' },
+			      { code: 'P-07', qty: 2, lane: 'B3' },
+			      { code: 'P-08', qty: 7, lane: 'A1' },
+			      { code: 'P-09', qty: 8, lane: 'B1' },
+			      {} // seeded blank row: dropped on Save, hidden by any query
+		      ],
+		      logRows: [
+			      { code: 'L-01', note: 'first', qty: 1 },
+			      { code: 'L-02', note: 'second', qty: 2 },
+			      { code: 'L-03', note: 'third', qty: 3 }
+		      ],
+		      resolverRows: [
+			      { code: 'V-01', qty: 1 },
+			      { code: 'V-02', qty: 2 }
+		      ],
+		      selectedColRows: [
+			      { code: 'C-01', selected: false },
+			      { code: 'C-02', selected: true }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
+      // ---- Demo: readonly table with inline columns (auto-commit cells) ----
+      function openInline() {
+	      let inlineCount = 0;
+	      // Ordered readback for the driver-driven reload: the hook column's callback,
+	      // the rebuild it triggers through the driver field, then "callback returned",
+	      // then the commit's single table onChange. Cleared by each hook edit.
+	      const ordered = [];
+	      const logOrdered = (ctx, entry) => {
+		      ordered.push(entry);
+		      ctx.setValue('hookLog', ordered.join(' | '));
+	      };
+	      // The `swap` driver's replacement: reversed order, a different row flagged and
+	      // qty above the table-level limit for the rejected variant.
+	      const swapRows = (mode) => {
+		      const qty = mode === 'ok' ? 3 : 9;
+		      return [
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: qty, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', boom: '', note: '' }
+		      ];
+	      };
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Readonly table, inline columns',
+		      fields: [
+			      { name: 'inlineCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'hookLog', label: 'Ordered log (last hook edit)', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'hookDriver', label: 'Hook driver (set by the hook cell)', type: 'select', colspan: 1, break: true,
+				      options: [ { id: 'idle', text: 'idle' }, { id: 'bump', text: 'bump' } ],
+				      onChange: (ctx) => { ctx.reloadOptions('memo'); logOrdered(ctx, '2 table rebuilt'); } },
+			      { name: 'reload', label: 'Reload rows (keeps inline edits)', type: 'select', colspan: 1,
+				      options: [ { id: 'a', text: 'Reload A' }, { id: 'b', text: 'Reload B' } ],
+				      onChange: (ctx) => ctx.reloadOptions('memo') },
+			      { name: 'swap', label: 'Replace rows (qty 9 is rejected)', type: 'select', colspan: 1,
+				      options: [
+					      { id: 'bad', text: 'Rejected: reversed rows, qty 9' },
+					      { id: 'ok', text: 'Accepted: reversed rows, qty 3' }
+				      ],
+				      onChange: (ctx) => ctx.setValue('inlineRows', swapRows(ctx.getValue('swap'))) },
+
+			      { name: 'inlineRows', label: 'Inline rows (readonly + selectable + search; live columns)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true, search: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code (static)', type: 'text', width: 110 },
+					      { name: 'hint', label: 'Hint (hidden column)', type: 'text', width: 110, visible: false },
+					      { name: 'frozen', label: 'Frozen (readonly resolver is static)', type: 'text', width: 120,
+						      readonly: (ctx) => false },
+					      { name: 'qty', label: 'Qty (required, validate >= 0)', type: 'integer', width: 90, required: true, readonly: false,
+						      validate: (value) => value === '' || Number(value) >= 0 },
+					      { name: 'label', label: 'Label (resolver required)', type: 'text', width: 120, required: (ctx) => true, readonly: false },
+					      { name: 'cost', label: 'Cost (validate <= 200)', type: 'currency', width: 100, readonly: false,
+						      validate: (value) => value == null || value === '' || Number(value) <= 200 },
+					      { name: 'status', label: 'Status (rejects "Rejected pick")', type: 'select', width: 150, readonly: false,
+						      options: [ { id: 'OK', text: 'OK' }, { id: 'HOLD', text: 'On hold' }, { id: 'BAD', text: 'Rejected pick' } ],
+						      validate: (value) => value !== 'BAD' },
+					      { name: 'memo', label: 'Memo (writes cost via setTableValue)', type: 'text', width: 140, readonly: false,
+						      onChange: (ctx) => ctx.setTableValue('inlineRows', 'cost', 12, ctx.rowIndex) },
+					      { name: 'memo2', label: 'Memo 2 (writes cost then qty)', type: 'text', width: 140, readonly: false,
+						      onChange: (ctx) => {
+							      ctx.setTableValue('inlineRows', 'cost', 5, ctx.rowIndex);
+							      ctx.setTableValue('inlineRows', 'qty', 4, ctx.rowIndex);
+						      } },
+					      { name: 'hook', label: 'Hook (sets the driver field)', type: 'text', width: 130, readonly: false,
+						      onChange: (ctx) => {
+							      ordered.length = 0;
+							      logOrdered(ctx, '1 hook callback');
+							      ctx.setValue('hookDriver', ctx.getValue('hookDriver') === 'bump' ? 'idle' : 'bump');
+							      logOrdered(ctx, '3 callback returned');
+						      } },
+					      // A callback write that passes the row gate (qty <= 4) but fails the table-field
+					      // validate at publication: the callback runs and is logged, then the table rolls
+					      // back to its pre-edit rows and no onChange fires. The log readback is itself a
+					      // field write, so it dirties the dialog - use the qty cases for A5.14.
+					      { name: 'boom', label: 'Boom (callback write fails the table validate)', type: 'text', width: 230, readonly: false,
+						      onChange: (ctx) => {
+							      ordered.length = 0;
+							      logOrdered(ctx, 'B 1 callback write (rejected at publication)');
+							      ctx.setTableValue('inlineRows', 'boom', 'FAIL', ctx.rowIndex);
+						      } },
+					      // Enter in this live textarea inserts a newline; the value commits on
+					      // change (blur), unlike the live text / number / date cells.
+					      { name: 'note', label: 'Note (live textarea: Enter = newline)', type: 'textarea', width: 160, readonly: false }
+				      ],
+				      validateRow: (value) => value.qty == null || value.qty === '' || Number(value.qty) <= 4,
+				      // The field gate rejects the `swap` driver's qty 9 rows and any `boom` value a
+				      // callback wrote - so it runs AFTER that column's callback already ran.
+				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) =>
+					      (row.qty == null || row.qty === '' || Number(row.qty) <= 5) && row.boom !== 'FAIL'),
+				      onChange: (ctx) => {
+					      inlineCount += 1;
+					      ctx.setValue('inlineCount', String(inlineCount));
+					      logOrdered(ctx, '4 table onChange (' + inlineCount + ')');
+				      } },
+
+			      // Stacked fixture: a column resolver that reads THIS table before its rows are
+			      // mounted must see the raw seed: a blank row first shifts the indices, and the
+			      // seeded `selected` flag stays readable (A2.12). The probe column only shows
+			      // when index 0 is that blank row, the flag probe only when row 1's flag reads
+			      // true, and the Pick dropdown's diagnostic option prints what it saw.
+			      { name: 'seedRows', label: 'Pre-mount reads (raw seed: blank row first)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 110 },
+					      { name: 'probe', label: 'Probe (visible = row 0 code empty)', type: 'text', width: 190,
+						      visible: (ctx) => ctx.getTableValue('seedRows', 'code', 0) == null },
+					      { name: 'flagProbe', label: 'Flag probe (visible = row 1 selected)', type: 'text', width: 180,
+						      visible: (ctx) => ctx.getTableValue('seedRows', 'selected', 1) === true },
+					      { name: 'pick', label: 'Pick (options read seedRows)', type: 'select', width: 380, readonly: false,
+						      options: (ctx) => {
+							      const code0 = ctx.getTableValue('seedRows', 'code', 0);
+							      const flag1 = ctx.getTableValue('seedRows', 'selected', 1);
+							      return [
+								      { id: 'KEEP', text: 'Keep' },
+								      { id: 'SEED', text: 'saw row0 code=' + String(code0) + ', row1 selected=' + String(flag1) }
+							      ];
+						      } }
+				      ] },
+
+			      // Stacked fixture: a resolver-readonly table is never inline, so its
+			      // `readonly: false` column stays static and Add row stays present with
+			      // `allowAdd` omitted entirely (A1.6, A4.7). Its literal `search: true` still
+			      // renders a usable search box - search ignores the readonly mode (A7.7).
+			      { name: 'legacyRows', label: 'Resolver readonly (() => true) - unchanged, Add row + search box', type: 'table', colspan: 3, break: true,
+				      readonly: () => true, selectable: true, search: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'qty', label: 'Qty (readonly: false - still static)', type: 'integer', width: 130, readonly: false }
+				      ],
+				      rowInit: () => ({ qty: 1 }) },
+
+			      // Stacked fixture: inline columns without selection, so every non-empty row
+			      // is validated at Save even when the search box hides it (A3.11).
+			      { name: 'plainRows', label: 'Inline, no selection (validates every non-empty row)', type: 'table', colspan: 3, break: true,
+				      readonly: true, search: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 130 },
+					      { name: 'qty', label: 'Qty (required, live)', type: 'integer', width: 110, required: true, readonly: false }
+				      ] }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      inlineCount: '0',
+		      hookLog: '(edit a Hook cell)',
+		      hookDriver: 'idle',
+		      reload: '',
+		      swap: '',
+		      // R-01 is the seeded checked row; the last row ("Temp") has no static or
+		      // hidden value, so clearing its live cells must drop it on Save (A5.13).
+		      inlineRows: [
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: 1, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', boom: '', note: '' }
+		      ],
+		      // Blank row first: the raw seed keeps it (and row 1's flag), so a pre-mount
+		      // resolver reads index 0 = blank and index 1 = the checked row.
+		      seedRows: [
+			      {},
+			      { code: 'Q-01', probe: 'p1', pick: 'KEEP', selected: true },
+			      { code: 'Q-02', probe: 'p2', pick: 'KEEP' }
+		      ],
+		      legacyRows: [ { code: 'G-01', qty: 1 } ],
+		      plainRows: [ { code: 'S-01', qty: 2 }, { code: 'S-02', qty: 3 } ]
+	      };
+	      openDemo(layout, data);
+      }
+
+      // ---- Demo: search on a default (interactive) editable table ----
+      // The table is wider than the dialog, so it scrolls horizontally - drag the bottom
+      // scrollbar (or shift+wheel) to reach Notes, Due, Priority, Team, Total, Ref and Bin.
+      function openSearch() {
+	      let searchCount = 0;
+	      const layout = {
+		      columns: 3,
+		      title: 'Search on editable table',
+		      fields: [
+			      { name: 'searchCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'filter', label: 'Filter driver (rebuilds the rows)', type: 'select', colspan: 2,
+				      options: [ { id: 'a', text: 'Rebuild A' }, { id: 'b', text: 'Rebuild B' } ],
+				      onChange: (ctx) => ctx.reloadOptions('step') },
+			      // `selectable: true` is inert on a table without literal `readonly: true`:
+			      // no checkbox column, every non-empty row returned (A1.3, A3.5).
+			      { name: 'steps', label: 'Steps (editable + search; selectable is inert)', type: 'table', colspan: 3, break: true,
+				      search: true, selectable: true, allowAdd: true, minHeight: 140,
+				      columns: [
+					      { name: 'step', label: 'Step', type: 'text', width: 160, required: true },
+					      { name: 'owner', label: 'Owner', type: 'select', width: 140,
+						      options: [ { id: 'ann', text: 'Ann' }, { id: 'bo', text: 'Bo' }, { id: 'cy', text: 'Cy' } ] },
+					      { name: 'note', label: 'Note', type: 'textarea' },
+					      { name: 'notes', label: 'Notes', type: 'text', width: 200 },
+					      { name: 'due', label: 'Due', type: 'date', width: 140 },
+					      { name: 'priority', label: 'Priority', type: 'integer', width: 100 },
+					      { name: 'team', label: 'Team', type: 'text', width: 150 },
+					      { name: 'total', label: 'Total', type: 'currency', width: 120 },
+					      { name: 'ref', label: 'Ref', type: 'text', width: 160 },
+					      { name: 'bin', label: 'Bin', type: 'text', width: 110 }
+				      ],
+				      rowInit: () => ({ owner: 'ann', team: 'ann', priority: 3 }),
+				      onChange: (ctx) => {
+					      searchCount += 1;
+					      ctx.setValue('searchCount', String(searchCount));
+				      } }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      searchCount: '0',
+		      filter: '',
+		      steps: [
+			      { step: 'Inspect', owner: 'ann', note: 'dock gate',
+				      notes: 'check seals', due: '2026-12-10', priority: 2, team: 'ann', total: 40, ref: 'S-01', bin: 'A-01' },
+			      { step: 'Weigh', owner: 'bo', note: 'scale 2',
+				      notes: 'tare first', due: '2026-12-10', priority: 1, team: 'bo', total: 15, ref: 'S-02', bin: 'A-02' },
+			      { step: 'Pack', owner: 'cy', note: 'cartons',
+				      notes: 'double wall', due: '2026-12-11', priority: 3, team: 'cy', total: 60, ref: 'S-03', bin: 'B-01' },
+			      { step: 'Label', owner: 'ann', note: 'printer',
+				      notes: 'two copies', due: '2026-12-11', priority: 3, team: 'ann', total: 5, ref: 'S-04', bin: 'B-02' },
+			      { step: 'Scan', owner: 'bo', note: 'scanner',
+				      notes: 'handheld', due: '2026-12-12', priority: 2, team: 'bo', total: 12.5, ref: 'S-05', bin: 'C-01' },
+			      { step: 'Ship', owner: 'cy', note: 'truck bay',
+				      notes: 'bay 3', due: '2026-12-12', priority: 1, team: 'cy', total: 88, ref: 'S-06', bin: 'C-02' }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
+      // ---- Demo: inline edge cases (dates, nested reloads, guarded callbacks) ----
+      function openEdge() {
+	      let edgeCount = 0;
+	      let otherCount = 0;
+	      const edgeLog = [];
+	      const logEdge = (ctx, entry) => {
+		      edgeLog.push(entry);
+		      ctx.setValue('edgeLog', edgeLog.join(' | '));
+	      };
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Inline edge cases',
+		      fields: [
+			      { name: 'edgeCount', label: 'edgeRows onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'otherCount', label: 'otherRows onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'edgeLog', label: 'Ordered log (last Text edit)', type: 'text', readonly: true, colspan: 1 },
+			      // Two-table reload from a column callback. Expected log for one edgeText edit:
+			      // `1 callback start | 2 driver fired (reloads both tables) | 3 driver returned |
+			      // 4 callback returned | 5 edgeRows onChange (1)`. The driver must appear exactly
+			      // once even though the rows onChange writes it AGAIN after the reload (C26, C41),
+			      // and neither counter may jump by more than one.
+			      { name: 'doubleDriver', label: 'Driver (reloads BOTH tables)', type: 'select', colspan: 1, break: true,
+				      options: [ { id: 'a', text: 'Reload A' }, { id: 'b', text: 'Reload B' } ],
+				      onChange: (ctx) => {
+					      logEdge(ctx, '2 driver fired (reloads both tables)');
+					      ctx.reloadOptions('edgeQty');
+					      ctx.reloadOptions('otherCode');
+					      logEdge(ctx, '3 driver returned');
+				      } },
+			      // A hidden required column has no control, so only a cell-level write can empty it or
+			      // put a `null` in it. `null` counts as missing in the new Save modes (C28, C38).
+			      { name: 'edgePoke', label: 'Hidden required value (empty and null cases)', type: 'select', colspan: 2,
+				      options: [
+					      { id: 'edgeClear', text: 'edgeRows row 1: clear it (Save blocks)' },
+					      { id: 'edgeNull', text: 'edgeRows row 1: write null (Save blocks)' },
+					      { id: 'edgeRestore', text: 'edgeRows row 1: restore (Save passes)' },
+					      { id: 'selNull', text: 'selHidden S-01 (checked): write null (Save blocks)' },
+					      { id: 'selRestore', text: 'selHidden S-01 (checked): restore (Save passes)' }
+				      ],
+				      onChange: (ctx) => {
+					      const mode = ctx.getValue('edgePoke');
+					      if (mode === 'selNull') ctx.setTableValue('selHidden', 'hiddenReq', null, 0);
+					      else if (mode === 'selRestore') ctx.setTableValue('selHidden', 'hiddenReq', 'H-S1', 0);
+					      else if (mode === 'edgeNull') ctx.setTableValue('edgeRows', 'hiddenReq', null, 1);
+					      else if (mode === 'edgeRestore') ctx.setTableValue('edgeRows', 'hiddenReq', 'H-02', 1);
+					      else ctx.setTableValue('edgeRows', 'hiddenReq', '', 1);
+				      } },
+
+			      { name: 'edgeRows', label: 'edgeRows (inline only: dates, nested reload, guarded callback, validator, index)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code (static)', type: 'text', width: 95 },
+					      { name: 'hiddenReq', label: 'Hidden required (visible: false)', type: 'text', width: 120, visible: false, required: true },
+					      { name: 'when', label: 'When (live datetime: instant round-trips)', type: 'datetime', width: 215, readonly: false },
+					      { name: 'day', label: 'Day (live date: commits once, legacy day render)', type: 'date', width: 150, readonly: false },
+					      { name: 'edgeQty', label: 'Qty (live integer)', type: 'integer', width: 85, readonly: false },
+					      { name: 'dflt', label: 'Default (live, defaultValue 2)', type: 'integer', width: 95, readonly: false, defaultValue: 2 },
+					      // C36: this column's own `visible` resolver hides the row for 'blocked', so
+					      // re-resolving it during validation would let that value skip its validator.
+					      { name: 'guard', label: 'Guard (visible+validate reject "blocked")', type: 'text', width: 250, readonly: false,
+						      visible: (ctx) => ctx.value !== 'blocked',
+						      validate: (value) => value !== 'blocked' },
+					      // C37: an options resolver reading ctx.rowIndex must give the same label after a
+					      // reload (the label prints the index it saw).
+					      { name: 'idx', label: 'Index (options read ctx.rowIndex)', type: 'select', width: 230,
+						      options: (ctx) => [
+							      { id: 'A', text: 'Row ' + String(ctx.rowIndex) + ' / A' },
+							      { id: 'B', text: 'Row ' + String(ctx.rowIndex) + ' / B' }
+						      ] },
+					      { name: 'edgeText', label: 'Text (live; sets the two-table driver)', type: 'text', width: 210, readonly: false,
+						      onChange: (ctx) => {
+							      edgeLog.length = 0;
+							      logEdge(ctx, '1 callback start');
+							      ctx.setValue('doubleDriver', ctx.getValue('doubleDriver') === 'a' ? 'b' : 'a');
+							      logEdge(ctx, '4 callback returned');
+						      } },
+					      { name: 'edgeBoom', label: 'Boom (callback write fails the table validate)', type: 'text', width: 230, readonly: false,
+						      onChange: (ctx) => {
+							      edgeLog.length = 0;
+							      logEdge(ctx, 'B 1 callback write (rejected at publication)');
+							      ctx.setTableValue('edgeRows', 'edgeBoom', 'FAIL', ctx.rowIndex);
+						      } }
+				      ],
+				      // validateRow passes for every case here (qty stays <= 9); only the field gate
+				      // below rejects, i.e. after the column callback already ran (C15, C33).
+				      validateRow: (value) => value.edgeQty == null || value.edgeQty === '' || Number(value.edgeQty) <= 9,
+				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) => row.edgeBoom !== 'FAIL'),
+				      onChange: (ctx) => {
+					      edgeCount += 1;
+					      ctx.setValue('edgeCount', String(edgeCount));
+					      logEdge(ctx, '5 edgeRows onChange (' + edgeCount + ')');
+					      // This publication writes a DIFFERENT driver value. A fresh gesture here would
+					      // fire the driver's onChange a second time (C26/C41); with the gesture kept it
+					      // stays silent, so the log keeps exactly one `2 driver fired` entry.
+					      ctx.setValue('doubleDriver', ctx.getValue('doubleDriver') === 'a' ? 'b' : 'a');
+				      } },
+
+			      { name: 'otherRows', label: 'otherRows (readonly; the same driver reloads it)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'otherCode', label: 'Code', type: 'text', width: 130 },
+					      { name: 'otherQty', label: 'Qty', type: 'integer', width: 85 }
+				      ],
+				      onChange: (ctx) => {
+					      otherCount += 1;
+					      ctx.setValue('otherCount', String(otherCount));
+				      } },
+
+			      // The table is literally named 'null' (a string). jQuery's .data('field-name') hands
+			      // back null for it, so ctx.table must come from the raw attribute or this callback's
+			      // write is silently dropped (C27).
+			      { name: 'null', label: 'Table named "null" (write-back through ctx.table)', type: 'table', colspan: 3, break: true,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'code', label: 'Code (static)', type: 'text', width: 110 },
+					      { name: 'trigger', label: 'Trigger (live; writes Echo)', type: 'text', width: 190, readonly: false,
+						      onChange: (ctx) => ctx.setTableValue(ctx.table, 'echo', 'echo:' + String(ctx.value), ctx.rowIndex) },
+					      { name: 'echo', label: 'Echo (written via ctx.table)', type: 'text', width: 190, readonly: false }
+				      ] },
+
+			      // Hidden required column on a SELECTABLE table: only the returned (checked) rows
+			      // are validated, so the unchecked row that misses it does not block Save (C28).
+			      { name: 'selHidden', label: 'Selectable + hidden required column', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 120 },
+					      { name: 'hiddenReq', label: 'Hidden required (visible: false)', type: 'text', width: 120, visible: false, required: true },
+					      { name: 'note', label: 'Note', type: 'text', width: 220 }
+				      ] }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      edgeCount: '0',
+		      otherCount: '0',
+		      edgeLog: '(edit a Text cell)',
+		      doubleDriver: 'a',
+		      edgePoke: '',
+		      // E-02 stores no dflt, so its cell renders the column defaultValue 2 (C30).
+		      edgeRows: [
+			      { code: 'E-01', hiddenReq: 'H-01', when: '2026-12-02T15:00', day: '2026-12-02', edgeQty: 2, dflt: 7, edgeText: '', edgeBoom: '', guard: '', idx: 'A' },
+			      { code: 'E-02', hiddenReq: 'H-02', when: '2026-12-03T09:30', day: '2026-12-03', edgeQty: 3, edgeText: '', edgeBoom: '', guard: '', idx: 'A' },
+			      { code: 'E-03', hiddenReq: 'H-03', when: '2026-12-04T18:00', day: '2026-12-04', edgeQty: 1, dflt: 7, edgeText: '', edgeBoom: '', guard: '', idx: 'A' }
+		      ],
+		      otherRows: [
+			      { otherCode: 'O-01', otherQty: 1 },
+			      { otherCode: 'O-02', otherQty: 2 }
+		      ],
+		      null: [ { code: 'N-01', trigger: 't1', echo: '' } ],
+		      selHidden: [
+			      { code: 'S-01', hiddenReq: 'H-S1', note: 'checked row holds the hidden value', selected: true },
+			      { code: 'S-02', note: 'unchecked row is missing it' }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
+      // ---- Demo: one table that is both selectable and inline-editable ----
+      // The table is wider than the dialog, so it scrolls horizontally - drag the bottom
+      // scrollbar (or shift+wheel) to reach Notes, Due, Priority, Owner, Total and Ref.
+      // Try: tick / untick the row checkboxes (the header box ticks every visible row),
+      // then edit a Name, Qty, Status, Notes, Due, Priority or Ref cell and tab out - each
+      // edit auto-commits and bumps the onChange count and the published value above the
+      // table. Type a negative Qty to watch the cell revert. Save returns ONLY the checked
+      // rows, with their edited values and selected: true, in the status panel below.
+      function openBoth() {
+	      let tickCount = 0;
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Selectable + inline fields',
+		      fields: [
+			      { name: 'tickCount', label: 'Table onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'tickPayload', label: 'Last published value', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'orders', label: 'Orders (readonly + selectable + live cells)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 100 },
+					      { name: 'name', label: 'Name (live)', type: 'text', width: 180, readonly: false },
+					      { name: 'qty', label: 'Qty (live, required)', type: 'integer', width: 110, required: true, readonly: false,
+						      validate: (value) => value === '' || Number(value) >= 0 },
+					      { name: 'status', label: 'Status (live)', type: 'select', width: 150, readonly: false,
+						      options: [ { id: 'open', text: 'Open' }, { id: 'hold', text: 'On hold' }, { id: 'closed', text: 'Closed' } ] },
+					      { name: 'price', label: 'Price', type: 'currency', width: 100 },
+					      { name: 'notes', label: 'Notes (live)', type: 'text', width: 200, readonly: false },
+					      { name: 'due', label: 'Due (live)', type: 'date', width: 140, readonly: false },
+					      { name: 'priority', label: 'Priority (live)', type: 'integer', width: 100, readonly: false },
+					      { name: 'owner', label: 'Owner', type: 'text', width: 150 },
+					      { name: 'total', label: 'Total', type: 'currency', width: 120 },
+					      { name: 'ref', label: 'Ref (live)', type: 'text', width: 160, readonly: false }
+				      ],
+				      onChange: (ctx) => {
+					      tickCount += 1;
+					      ctx.setValue('tickCount', String(tickCount));
+					      // The published value carries the edited rows only - no `selected` flag, no blank row.
+					      ctx.setValue('tickPayload', JSON.stringify(ctx.value));
+				      } }
+		      ],
+		      buttons: [
+			      { label: 'Save', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      tickCount: '0',
+		      tickPayload: '(no publication yet)',
+		      orders: [
+			      { code: 'L-1001', name: 'Bracket', qty: 4, status: 'open', price: 12.5,
+				      notes: 'plain steel', due: '2026-12-10', priority: 2, owner: 'ann', total: 50, ref: 'R-01' },
+			      { code: 'L-1002', name: 'Housing', qty: 2, status: 'hold', price: 30, selected: true,
+				      notes: 'check the fit', due: '2026-12-11', priority: 1, owner: 'bo', total: 60, ref: 'R-02' },
+			      { code: 'L-1003', name: 'Gasket', qty: 10, status: 'open', price: 1.25,
+				      notes: 'spare set', due: '2026-12-12', priority: 3, owner: 'cy', total: 12.5, ref: 'R-03' },
+			      { code: 'L-1004', name: 'Shaft', qty: 1, status: 'closed', price: 88, selected: true,
+				      notes: 'urgent rework', due: '2026-12-13', priority: 2, owner: 'ann', total: 88, ref: 'R-04' },
+			      { code: 'L-1005', name: 'Washer', qty: 25, status: 'open', price: 0.4,
+				      notes: '', due: '2026-12-14', priority: 3, owner: 'bo', total: 10, ref: 'R-05' }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
+      document.getElementById('selectableBtn').addEventListener('click', function () { openSelectable(); });
+      document.getElementById('inlineBtn').addEventListener('click', function () { openInline(); });
+      document.getElementById('searchBtn').addEventListener('click', function () { openSearch(); });
+      document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
+      document.getElementById('bothBtn').addEventListener('click', function () { openBoth(); });
     });
   </script>
 </body>

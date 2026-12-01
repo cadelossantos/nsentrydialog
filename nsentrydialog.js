@@ -16,6 +16,7 @@ define([], function () {
   const FIELD_COLUMN_PADDING = 8; // .nsd-field-col horizontal padding (shared with the action bar alignment)
   const DEFAULT_GRID_COLUMNS = 1; // used when formLayout.columns is omitted
   const TABLE_COLUMN_MIN_WIDTH = 120; // floor for width-less table columns so they never crush
+  const TABLE_SELECT_COLUMN_WIDTH = 34; // fixed width of a selectable table's leading checkbox column
   let instanceCounter = 0;
 
   // Vertical scrollbar width of the current environment (cached after first
@@ -57,6 +58,26 @@ define([], function () {
       if (m) return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
     }
     return new Date(value);
+  }
+
+  // A stored value that carries a timezone designator (what JSON makes of a saved
+  // Date) denotes that instant; anything else is a wall-clock string.
+  const STORED_INSTANT_RE = /(?:z|[+-]\d{2}:?\d{2})$/i;
+
+  /**
+   * Parse a date/datetime value for the INLINE edit path: a serialized instant is
+   * read as that instant, so a stored '2026-12-02T20:00:00.000Z' and the control's
+   * local Date represent the same moment in every timezone. Wall-clock strings
+   * ('2026-12-02', '2026-12-02T15:00') keep parseZoneDate's local reading, and so
+   * does the legacy table path, which never calls this.
+   */
+  function parseStoredDate(value) {
+    if (value instanceof Date) return value;
+    if (typeof value === 'string' && STORED_INSTANT_RE.test(value.trim())) {
+      const instant = new Date(value);
+      if (!isNaN(instant.getTime())) return instant;
+    }
+    return parseZoneDate(value);
   }
 
   function escapeHtml(value) {
@@ -207,6 +228,10 @@ define([], function () {
     .nsd-table-header .nsd-table-cell { background: var(--code-bg); border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700; color: var(--text-h); text-transform: uppercase; padding: 3px 12px; }
     .nsd-table-header .nsd-table-cell:first-child { border-radius: 3px 0 0 0; }
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
+    .nsd-table-cell.nsd-table-select-cell { flex: 0 0 34px; padding: 0; display: flex; align-items: center; justify-content: center; }
+    .nsd-table-select-all, .nsd-table-row-select { margin: 0; cursor: pointer; }
+    .nsd-table-search { width: 200px; display: block; margin: 0 0 8px auto; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; height: 32px; box-sizing: border-box; }
+    .nsd-table-no-matches { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-row { display: flex; align-items: center; }
     .nsd-table-row-cells { display: flex; align-items: center; }
     .nsd-table-rows .nsd-table-row:not(.active) .nsd-table-row-cells { flex: 1 1 0; }
@@ -225,6 +250,20 @@ define([], function () {
     .nsd-table-add-row { text-align: center; padding: 5px; font-size: 12px; color: var(--accent); cursor: pointer; border-top: 1px dashed var(--border); border-radius: 0 0 3px 3px; }
     .nsd-table-empty { padding: 8px 12px; font-size: 12px; color: var(--text); font-style: italic; }
     .nsd-table-add-row:hover { background: var(--accent-bg); }
+    /* Inline (live) tables only. Their header band is stretched to the body rows' width,
+       its cells share one height and never wrap unevenly, live controls keep the header's
+       text inset, and nothing paints outside its cell. Every rule is scoped to
+       .nsd-table-inline, so any other table renders exactly as before. */
+    .nsd-table-inline .nsd-table-header { background: var(--code-bg); border-radius: 3px 3px 0 0; }
+    .nsd-table-inline .nsd-table-header .nsd-table-row { align-items: stretch; }
+    .nsd-table-inline .nsd-table-header .nsd-table-cell { display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
+    .nsd-table-inline .nsd-table-head-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nsd-table-inline .nsd-table-cell .nsd-table-checkbox { height: auto; margin: 0; }
+    .nsd-table-inline .nsd-table-cell .nsd-tag-dropdown { min-width: 0; max-width: 100%; }
+    .nsd-table-inline .nsd-table-cell > input,
+    .nsd-table-inline .nsd-table-cell > textarea { margin: 0 1px; max-width: calc(100% - 2px); resize: none; }
+    .nsd-table-inline .nsd-table-cell .nsd-date-wrapper { width: calc(100% - 2px); margin: 0 1px; }
+    .nsd-table-inline .nsd-table-cell .nsd-select-label { padding-left: 3px; padding-right: 3px; }
     .nsd-summary-warn { font-size: 11px; color: #ef4444; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: help; max-width: 100%; }
     .nsd-tag-option-name { min-width: 0; }
     .nsd-tag-option-name.is-conflict { color: #ef4444; font-weight: 600; }
@@ -271,6 +310,21 @@ define([], function () {
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
     this._saving = false;
+    // Table features: the rows a rejected table write restores. Values and
+    // selection flags are snapshotted and restored as a unit. All per-table state
+    // is prototype-free, so a field called 'constructor' or '__proto__' is just a
+    // key and can never resolve to an inherited property.
+    this._tableRollbackSnapshots = Object.create(null);
+    // The raw seeded rows of a selection-effective table, kept for the column
+    // resolvers that read the table while its markup is not mounted yet.
+    this._tableSeedRows = Object.create(null);
+    // Per-table publication guard for an inline auto-commit: the tables it is
+    // held for, and the rows staged while it is held.
+    this._tableGuard = null;
+    this._tableStagedRows = Object.create(null);
+    // True while an inline commit publishes: nested dispatches belong to that
+    // gesture and must not start a new one.
+    this._inlinePublication = false;
 
     // Guard flags for document/window handler registration (registered once).
     this._editorEscHandler = false;
@@ -317,6 +371,18 @@ define([], function () {
     // programmatic .val() writes (e.g. date recomputes) never fire events, so
     // they cannot false-positive.
     this._$editor.on(`input${this.ns} change${this.ns}`, 'input, select, textarea, .nsd-tag-input', function () {
+      const $el = self.$(this);
+      // The table search box filters rows only - it changes no value.
+      if ($el.hasClass('nsd-table-search')) return;
+      // A live cell of an inline table commits (and dirties) through its own
+      // auto-commit, so a rejected edit leaves the dialog clean.
+      if (self._isInlineCellControl($el)) return;
+      // The dropdown's option search inside a live select cell only filters the
+      // cell's choices, so it is not an edit either (legacy tables are unchanged).
+      if ($el.hasClass('nsd-tag-search')) {
+        const $cell = $el.closest('.nsd-table-cell');
+        if ($cell.length && self._isInlineCellControl($cell.find('[data-col-key]').first())) return;
+      }
       self._editorDirty = true;
     });
 
@@ -363,9 +429,11 @@ define([], function () {
       // pressing OK); a fully-blank added row is removed instead
       const $active = self._$editor.find('.nsd-table-rows .nsd-table-row.active').first();
       if ($active.length && !$active.is($row)) {
+        const $activeField = $active.closest('.nsd-table-field');
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
+          self._applyTableFilter($activeField);
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -388,8 +456,10 @@ define([], function () {
       const hasValue = Object.keys(activeVal).some(function (k) {
         return activeVal[k] !== undefined && activeVal[k] !== '';
       });
+      const $field = $row.closest('.nsd-table-field');
       if (!hasValue) {
         $row.remove();
+        self._applyTableFilter($field);
       } else {
         self._rerenderTableRow($row, false);
       }
@@ -401,7 +471,39 @@ define([], function () {
       self.$(this).closest('.nsd-table-row').remove();
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+      if ($field.length) self._applyTableFilter($field);
       if ($field.length) self._dispatchTableFieldChange($field.data('field-name'));
+    });
+
+    // Table selection (a literal `selectable: true` on a literal `readonly: true`
+    // table): a row checkbox writes that row's own `selected` flag, the header
+    // box selects every row the filter leaves visible. Selection is Save-only -
+    // it never changes a field value and never dispatches.
+    this._$editor.on(`change${this.ns}`, '.nsd-table-row-select', function () {
+      const $row = self.$(this).closest('.nsd-table-row');
+      const $field = $row.closest('.nsd-table-field');
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.attr('data-field-name'))).selectable) return;
+      self._setRowSelected($row, self.$(this).prop('checked'));
+      self._editorDirty = true;
+      self._syncTableSelectAll($field);
+    });
+
+    this._$editor.on(`change${this.ns}`, '.nsd-table-select-all', function () {
+      const $field = self.$(this).closest('.nsd-table-field');
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.attr('data-field-name'))).selectable) return;
+      const $rows = $field.find('.nsd-table-rows .nsd-table-row').not('.nsd-row-filtered');
+      // Some (or none) checked selects them all; when every visible row is
+      // already checked the click clears them. Hidden rows keep their flags.
+      const checked = $rows.find('.nsd-table-row-select:checked').length;
+      const selectAll = checked < $rows.length;
+      $rows.each(function () {
+        self._setRowSelected(self.$(this), selectAll);
+        self.$(this).find('.nsd-table-row-select').prop('checked', selectAll);
+      });
+      self._editorDirty = true;
+      self._syncTableSelectAll($field);
     });
 
     this._$editor.on('click', '.nsd-table-add-row', function (e) {
@@ -418,9 +520,11 @@ define([], function () {
       // pressing OK); a fully-blank added row is removed instead
       const $active = self._$editor.find('.nsd-table-rows .nsd-table-row.active').first();
       if ($active.length) {
+        const $activeField = $active.closest('.nsd-table-field');
         const read = self._readTableRowInputs($active, self._getTableConfig($active).columns);
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
+          self._applyTableFilter($activeField);
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -444,6 +548,7 @@ define([], function () {
       );
       $newRow.find('.nsd-table-row-value').val('{}');
       $field.find('.nsd-table-rows').append($newRow);
+      self._applyTableFilter($field);
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
     });
@@ -551,6 +656,13 @@ define([], function () {
       $wrapper.find('.nsd-tag-option').removeClass('selected');
       $option.addClass('selected');
       $wrapper.find('.nsd-tag-dropdown').hide();
+      // A LIVE inline cell's commit runs synchronously inside the change above and
+      // may have rejected or replaced the pick; only then is its display re-synced
+      // from the committed value. An accepted pick, and every ordinary active-row
+      // cell, keep the legacy display path above untouched.
+      if (self._isInlineCellControl($wrapper) && String($hidden.val()) !== String(val)) {
+        self._syncSelectValue($wrapper, $hidden.val());
+      }
     });
 
     // Single-select: search filter in dropdown
@@ -619,6 +731,10 @@ define([], function () {
       const $input = self.$(this);
       const raw = $input.val().replace(/,/g, '');
       $input.val(raw);
+      // Focusing only strips grouping commas - that is not an edit, so a cell's
+      // accepted baseline follows the stripped text (the Enter fallback compares
+      // against it).
+      if ($input.closest('.nsd-table-cell').length) $input.data('nsdCellBaseline', raw);
     });
 
     this._$editor.on('blur', '.nsd-number-field', function () {
@@ -647,10 +763,43 @@ define([], function () {
       $input.val(parsed === '' ? '' : self._formatTime(parsed, field));
     });
 
+    // Table search (literal `search: true`): filter the rows on every keystroke. The
+    // input is a sibling BEFORE the bordered table container, so the field is resolved
+    // forward from it.
+    this._$editor.on(`input${this.ns}`, '.nsd-table-search', function () {
+      const $field = self.$(this).nextAll('.nsd-table-field').first();
+      if (!$field.length) return;
+      if (!self._tableModes(self._getLayoutField($field.attr('data-field-name'))).search) return;
+      self._applyTableFilter($field);
+    });
+
+    // Enter commits a live text / number / date cell where a browser does not fire
+    // `change` on Enter (the commit is idempotent: an unchanged value does
+    // nothing, and a native change that follows finds an equal value). A live
+    // textarea keeps its normal Enter (newline) and commits on blur / change. An
+    // Enter that confirms an IME composition is not a commit, and neither is one in
+    // a cell whose control still shows its rendered value (a column defaultValue
+    // included) - that would publish and dirty a dialog nobody edited.
+    this._$editor.on('keydown', '.nsd-table-cell input, .nsd-table-cell textarea', function (e) {
+      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      const original = e.originalEvent || null;
+      if (e.isComposing === true || (original && original.isComposing === true) || e.keyCode === 229) return;
+      const $el = self.$(this);
+      if ($el.is('textarea')) return;
+      if (!self._isInlineCellControl($el)) return;
+      if (!self._isInlineCellEdited($el)) return;
+      self._commitTableCellInline($el);
+    });
+
     // Live per-cell table validation: a column's validate runs the moment a cell
     // is edited (not just on OK). Invalid edits silently revert + flag the row.
+    // A live cell of an inline table auto-commits instead (its own commit runs
+    // the same validation first); a cell of a default active row keeps the
+    // validate-only behavior and commits on OK.
     this._$editor.on('change', '.nsd-table-cell input, .nsd-table-cell select, .nsd-table-cell textarea', function () {
-      self._validateTableCellLive(self.$(this));
+      const $el = self.$(this);
+      if (self._isInlineCellControl($el)) self._commitTableCellInline($el);
+      else self._validateTableCellLive($el);
     });
   };
 
@@ -704,10 +853,25 @@ define([], function () {
     this._editorValues = {};
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
+    this._tableRollbackSnapshots = Object.create(null);
+    this._tableSeedRows = Object.create(null);
+    this._tableGuard = null;
+    this._tableStagedRows = Object.create(null);
+    this._inlinePublication = false;
     const seedFields = Array.isArray(formLayout.fields) ? formLayout.fields : [];
     seedFields.forEach(function (f) {
       if (!f || f.name == null) return;
-      if (data[f.name] !== undefined) this._editorValues[f.name] = data[f.name];
+      if (data[f.name] === undefined) return;
+      // A selection-effective table's baseline carries no flags and no blank
+      // rows - the same representation it publishes - so the first publication
+      // after opening cannot look like a change.
+      if (f.type === 'table' && this._tableModes(f).selectable) {
+        this._editorValues[f.name] = this._neutralTableRows(data[f.name]);
+        // A pre-mount read by a column resolver keeps seeing the raw seed.
+        this._tableSeedRows[f.name] = Array.isArray(data[f.name]) ? data[f.name].slice() : [];
+      } else {
+        this._editorValues[f.name] = data[f.name];
+      }
     }, this);
 
     // Action buttons: the caller declares the full set via create(); when none
@@ -769,6 +933,11 @@ define([], function () {
     // declared via ctx.reloadOptions).
     this._renderFormFields(fieldsContainer, formLayout, data);
     this._initTagInputs(this._$editor);
+
+    // The select-all checkbox and the search filter read the mounted rows.
+    this._$editor.find('.nsd-table-field').each(function () {
+      self._applyTableFilter(self.$(this));
+    });
 
     this._centerEditor();
   };
@@ -1043,30 +1212,54 @@ define([], function () {
         // Generic row-editor for an array-of-objects value (a sub-list).
         const tableCols = Array.isArray(field.columns) ? field.columns : [];
         const isTableReadonly = field.readonly === true || isView;
+        const tableMode = this._tableModes(field);
         const tableWidthStyle = field.width != null ? `width:${Number(field.width)}px;` : 'width:100%;';
         const rowsArr = Array.isArray(value) ? value : [];
-        let tableHtml = `<div class="nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
+        // A table with a live inline column opts into the header/control alignment rules
+        // (.nsd-table-inline). Every other table keeps its exact markup and CSS.
+        const isInlineTable = this._hasInlineColumn(tableMode, tableCols);
+        const tableClass = `nsd-table-field${isTableReadonly ? ' nsd-table-readonly' : ''}${isInlineTable ? ' nsd-table-inline' : ''}`;
+        let tableHtml = `<div class="${tableClass}" data-field-name="${escapeHtml(fieldName)}" data-field-type="table" style="${tableWidthStyle}box-sizing:border-box;">`;
         const scrollMinCss = field.minHeight != null ? `min-height:${Number(field.minHeight)}px;` : '';
         const scrollMaxCss = field.maxHeight != null ? `max-height:${Number(field.maxHeight)}px;overflow-y:auto;` : '';
         const scrollStyle = scrollMinCss || scrollMaxCss ? ` style="${scrollMinCss}${scrollMaxCss}"` : '';
         tableHtml += `<div class="nsd-table-scroll"${scrollStyle}>`;
+        // An inline table's header row carries the same width total as the body rows
+        // (`width:max(100%, colsTotal)`), so its band never ends early when every column
+        // has a literal width. The total uses the same expression as the header cells'
+        // own flex basis below. Ordinary tables emit exactly the previous header markup.
+        let headerWidthStyle = '';
+        if (isInlineTable) {
+          let headerColsTotal = tableMode.selectable ? TABLE_SELECT_COLUMN_WIDTH : 0;
+          for (let ci = 0; ci < tableCols.length; ci++) {
+            const hcol = tableCols[ci];
+            const colVisible = hcol.visible == null ? true : this._resolveProp(hcol.visible, this._buildCtx());
+            if (!colVisible) continue;
+            headerColsTotal += hcol.width != null ? Number(hcol.width) : TABLE_COLUMN_MIN_WIDTH;
+          }
+          headerWidthStyle = ` style="width:max(100%,${headerColsTotal}px);"`;
+        }
         // Header (sticky within the scroll container)
         tableHtml += `
           <div class="nsd-table-header">
-            <div class="nsd-table-row">`;
+            <div class="nsd-table-row"${headerWidthStyle}>`;
+        if (tableMode.selectable) {
+          tableHtml += `<div class="nsd-table-cell nsd-table-select-cell"><input type="checkbox" class="nsd-table-select-all" title="Select all" aria-label="Select all"></div>`;
+        }
         for (let ci = 0; ci < tableCols.length; ci++) {
           const hcol = tableCols[ci];
           const colCtx = this._buildCtx();
           const colVisible = hcol.visible == null ? true : this._resolveProp(hcol.visible, colCtx);
           if (!colVisible) continue;
           const colRequired = this._resolveProp(hcol.required, colCtx) === true;
+          const headLabelHtml = `${escapeHtml(hcol.label || hcol.key)}${colRequired && !isTableReadonly ? ' <span class="nsd-field-required">*</span>' : ''}`;
           const hStyle =
             hcol.width != null
               ? `flex:0 0 ${Number(hcol.width)}px;`
               : `flex:1 1 0;min-width:${TABLE_COLUMN_MIN_WIDTH}px;`;
           tableHtml += `
             <div class="nsd-table-cell nsd-table-head" style="${hStyle}${this._isNumericType(hcol.type) ? 'text-align:right;' : ''}${hcol.type === 'checkbox' ? 'text-align:center;' : ''}">
-              ${escapeHtml(hcol.label || hcol.key)}${colRequired && !isTableReadonly ? ' <span class="nsd-field-required">*</span>' : ''}
+              ${isInlineTable ? `<span class="nsd-table-head-label">${headLabelHtml}</span>` : headLabelHtml}
             </div>`;
         }
         tableHtml += `</div></div>`;
@@ -1078,11 +1271,21 @@ define([], function () {
         for (let ri = 0; ri < rowsArr.length; ri++) {
           tableHtml += this._buildTableRowHtml(tableCols, rowsArr[ri], field, false, ri);
         }
-        tableHtml += `</div></div>`;
+        tableHtml += `</div>`;
+        if (tableMode.search) {
+          tableHtml += `<div class="nsd-table-no-matches" style="display:none;">No matches.</div>`;
+        }
+        tableHtml += `</div>`;
         if (!isTableReadonly && field.allowAdd !== false) {
           tableHtml += `<div class="nsd-table-add-row">+ Add row</div>`;
         }
         tableHtml += `</div>`;
+        // The search box is a SIBLING placed just before the bordered table container
+        // (inside the field's label wrapper), so it sits above the table and survives
+        // every row rebuild. Tables without `search` emit exactly the previous markup.
+        if (tableMode.search) {
+          fieldHtml += `<input type="text" class="nsd-table-search" placeholder="Search..." autocomplete="off">`;
+        }
         fieldHtml += tableHtml;
       } else {
         if (isReadonly) {
@@ -1241,9 +1444,15 @@ define([], function () {
         if (!visible) $wrapper.hide();
         else $wrapper.show();
         const isReadonly = self._resolveProp(field.readonly, ctx) === true;
-        if (isReadonly)
+        // A table that opts into selection or inline cells keeps its own
+        // controls usable regardless of the readonly dimming.
+        const mode = field.type === 'table' ? self._tableModes(field) : null;
+        const isLiveTable = !!mode && (mode.selectable || mode.inlineTable);
+        if (isReadonly && !isLiveTable)
           $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', 'none').css('opacity', '0.6');
         else $wrapper.find('input, select, textarea, .nsd-tag-input').css('pointer-events', '').css('opacity', '');
+        // The table search box is always usable, whatever the table's props.
+        self._tableSearchInput($fieldEl).css('pointer-events', '').css('opacity', '');
         const $label = $wrapper.find('.nsd-editor-label');
         if ($label.length) {
           const required = self._resolveProp(field.required, ctx) === true;
@@ -1262,8 +1471,12 @@ define([], function () {
   EntryDialog.prototype._getLayoutField = function (fieldName) {
     const layout = this._activeFormLayout;
     let fields = layout && Array.isArray(layout.fields) ? layout.fields : [];
+    // Compare as strings: a DOM attribute read through jQuery's .data() coerces a
+    // numeric-looking name ('123') to a number, and a descriptor lookup by that
+    // number must still find the field.
+    const name = fieldName == null ? null : String(fieldName);
     for (let i = 0; i < fields.length; i++) {
-      if (fields[i] && fields[i].name === fieldName) return fields[i];
+      if (fields[i] && fields[i].name != null && String(fields[i].name) === name) return fields[i];
     }
     return null;
   };
@@ -1336,13 +1549,29 @@ define([], function () {
       active = false;
     }
     const isActive = active === true && !isTableReadonly;
-    const jsonStr = JSON.stringify(entry || {})
+    const mode = this._tableModes(field);
+    let jsonStr = JSON.stringify(entry || {});
+    // The committed row lives in an attribute, so an '&' must be escaped too -
+    // otherwise a seed 'A &amp; B' decodes to 'A & B' and the first reload reports a
+    // change. Only a table that ACTUALLY opted into a new option gets that: effective
+    // selection, a real inline column, or search. A plain literal-readonly table (no
+    // inline column, no search) keeps exactly its pre-feature attribute.
+    const escapesAmpersand = mode.selectable || this._hasInlineColumn(mode, columns) || mode.search;
+    if (escapesAmpersand) jsonStr = jsonStr.replace(/&/g, '&amp;');
+    jsonStr = jsonStr
       .replace(/'/g, '&#39;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
     let colsTotal = 0;
     let cellsHtml = '';
+    // Selection column: fixed width, counted into the row's width total so the
+    // row border and the sticky header stay aligned.
+    if (mode.selectable) {
+      colsTotal += TABLE_SELECT_COLUMN_WIDTH;
+      const checked = entry != null && entry.selected === true;
+      cellsHtml += `<div class="nsd-table-cell nsd-table-select-cell"><input type="checkbox" class="nsd-table-row-select"${checked ? ' checked' : ''} title="Select row" aria-label="Select row"></div>`;
+    }
     for (let ci = 0; ci < columns.length; ci++) {
       const col = columns[ci];
       const colCtxBase = this._buildCtx({
@@ -1373,12 +1602,16 @@ define([], function () {
       colsTotal += col && colWidth != null ? Number(colWidth) : TABLE_COLUMN_MIN_WIDTH;
       cellsHtml += `<div class="nsd-table-cell" style="${cellStyle}">`;
       const colReadonly = this._resolveProp(col.readonly, cellCtx) === true;
+      // Only an inline column of an inline table renders a live control; every
+      // other non-active cell stays static.
+      const isInlineCell = this._isInlineColumn(mode, col);
       cellsHtml += this._buildTableCellHtml(
         col,
         cellValue,
-        isActive ? colReadonly : true,
+        isActive ? colReadonly : !isInlineCell,
         rowIndex,
-        field ? field.name : null
+        field ? field.name : null,
+        isInlineCell
       );
       cellsHtml += `</div>`;
     }
@@ -1410,7 +1643,7 @@ define([], function () {
    * Readonly columns render static spans carrying data-val so Save still reads
    * the value back.
    */
-  EntryDialog.prototype._buildTableCellHtml = function (col, cellValue, fieldReadonly, rowIndex, tableName) {
+  EntryDialog.prototype._buildTableCellHtml = function (col, cellValue, fieldReadonly, rowIndex, tableName, isInlineCell) {
     // Resolve the data key (key || name) once so every data-col-key below uses it.
     col = Object.assign({}, col);
     col.key = this._colKey(col);
@@ -1473,7 +1706,10 @@ define([], function () {
     if (colType === 'date' || colType === 'datetime') {
       const isDateTime = colType !== 'date';
       const rawVal = cellValue != null && cellValue !== '' ? cellValue : null;
-      const dateVal = rawVal ? parseZoneDate(rawVal) : null;
+      // A live inline datetime cell renders the stored instant in local time (a
+      // rebuild never shifts it); the legacy and static paths keep parseZoneDate.
+      const parseDate = isInlineCell === true && isDateTime ? parseStoredDate : parseZoneDate;
+      const dateVal = rawVal ? parseDate(rawVal) : null;
       const validDate = dateVal && !isNaN(dateVal.getTime()) ? dateVal : null;
       const inpVal = validDate ? (isDateTime ? this._toDatetimeLocal(validDate) : toLocalDateStr(validDate)) : '';
       if (colReadonly) {
@@ -1515,15 +1751,199 @@ define([], function () {
     return col && col.key != null && col.key !== '' ? col.key : col ? col.name : null;
   };
 
+  /**
+   * Resolve a table field's literal modes. Every rule reads LITERAL descriptor
+   * values only (never resolvers and never a `view` layout), so a table's mode
+   * is constant for the dialog's lifetime and the rendered controls, the
+   * handlers and Save always agree.
+   *   inlineTable: the table declares literal `readonly: true` and this is not a
+   *                `view` dialog.
+   *   selectable:  literal `selectable: true` on an inline table.
+   *   search:      literal `search: true`, on any table.
+   */
+  EntryDialog.prototype._tableModes = function (field) {
+    const isView = !!(this._activeFormLayout && this._activeFormLayout.view === true);
+    const inlineTable = !!field && field.readonly === true && !isView;
+    return {
+      inlineTable: inlineTable,
+      selectable: inlineTable && field.selectable === true,
+      search: !!field && field.search === true,
+    };
+  };
+
+  /** An inline column: literal `readonly: false` on an inline table. */
+  EntryDialog.prototype._isInlineColumn = function (mode, col) {
+    return !!mode && mode.inlineTable === true && !!col && col.readonly === false;
+  };
+
+  /** True when a table has at least one inline column (its Save gate differs). */
+  EntryDialog.prototype._hasInlineColumn = function (mode, columns) {
+    if (!mode || !mode.inlineTable) return false;
+    return (Array.isArray(columns) ? columns : []).some((col) => this._isInlineColumn(mode, col));
+  };
+
+  /** A row holds a value when any key other than the selection flag does. */
+  EntryDialog.prototype._tableRowHasValue = function (entry, ignoreSelected) {
+    if (!entry) return false;
+    return Object.keys(entry).some(function (k) {
+      if (ignoreSelected && k === 'selected') return false;
+      return entry[k] !== undefined && entry[k] !== '';
+    });
+  };
+
+  /**
+   * The rows a table publishes and compares with: the selection flag stripped
+   * and value-less rows dropped. The live baseline, the dispatch and Save all
+   * use this one representation, so a selection toggle can never look like a
+   * value change and a seeded blank row cannot make the first reload look
+   * changed.
+   */
+  EntryDialog.prototype._neutralTableRows = function (rows) {
+    const neutral = [];
+    (Array.isArray(rows) ? rows : []).forEach((entry) => {
+      const row = Object.assign({}, entry || {});
+      delete row.selected;
+      if (this._tableRowHasValue(row, true)) neutral.push(row);
+    });
+    return neutral;
+  };
+
+  /** The `.nsd-table-field` element of a rendered table (empty when absent). */
+  EntryDialog.prototype._findTableField = function (tableName) {
+    if (!this._$editor || !this._$editor.length || tableName == null) return this.$();
+    const name = String(tableName);
+    return this._$editor
+      .find('.nsd-table-field')
+      .filter(function () {
+        return this.getAttribute('data-field-name') === name;
+      })
+      .first();
+  };
+
+  /** Every row's committed value of a rendered table, in DOM order. */
+  EntryDialog.prototype._readTableRows = function ($field) {
+    const self = this;
+    const rows = [];
+    if (!$field || !$field.length) return rows;
+    const $rows = $field.find('.nsd-table-rows');
+    if (!$rows.length) return rows;
+    // Only the container's children are rows (the empty-state placeholder shares
+    // the container), so no deeper selector pass is needed.
+    $rows.children('.nsd-table-row').each(function () {
+      rows.push(self._readTableRowValue(self.$(this)));
+    });
+    return rows;
+  };
+
+  /** Write a row's selection flag into its committed value. */
+  EntryDialog.prototype._setRowSelected = function ($row, isSelected) {
+    const entry = this._readTableRowValue($row);
+    if (isSelected) entry.selected = true;
+    else delete entry.selected;
+    $row.find('.nsd-table-row-value').val(JSON.stringify(entry));
+  };
+
+  /**
+   * Sync the header select-all checkbox with the rows the filter leaves visible
+   * (checked when all of them are checked, indeterminate when only some are).
+   * Hidden rows keep their own flags. Driven by the `nsd-row-filtered` marker,
+   * never by `:visible` (the editor is hidden during the initial render).
+   */
+  EntryDialog.prototype._syncTableSelectAll = function ($field) {
+    if (!$field || !$field.length) return;
+    const $all = $field.find('.nsd-table-select-all').first();
+    if (!$all.length) return;
+    const $rows = $field.find('.nsd-table-rows .nsd-table-row').not('.nsd-row-filtered');
+    // Count the rendered row checkboxes (each row has exactly one) instead of
+    // parsing every row's committed JSON.
+    const checked = $rows.find('.nsd-table-row-select:checked').length;
+    $all.prop('checked', $rows.length > 0 && checked === $rows.length);
+    $all.prop('indeterminate', checked > 0 && checked < $rows.length);
+  };
+
+  /**
+   * A table row's displayed text for the search filter: static cells by their
+   * text, single-select cells by their label, live controls by their current
+   * value, checkbox cells as yes/no. The selection column is excluded.
+   */
+  EntryDialog.prototype._tableRowSearchText = function ($row) {
+    const self = this;
+    const parts = [];
+    $row.find('.nsd-table-row-cells .nsd-table-cell').each(function () {
+      const $cell = self.$(this);
+      if ($cell.hasClass('nsd-table-select-cell')) return;
+      // A single-select cell matches its displayed label only - never its hidden
+      // value, its options or its dropdown's option-search text.
+      const $select = $cell.find('.nsd-tag-input-wrapper.nsd-single-select');
+      if ($select.length) {
+        parts.push($select.find('.nsd-select-label').text());
+        return;
+      }
+      const $static = $cell.find('.nsd-table-static');
+      if ($static.length) {
+        parts.push($static.text());
+        return;
+      }
+      const $checkbox = $cell.find('input[type="checkbox"]').first();
+      if ($checkbox.length) {
+        parts.push($checkbox.prop('checked') ? 'yes' : 'no');
+        return;
+      }
+      // A live cell matches its current value.
+      $cell.find('input, textarea, select').each(function () {
+        parts.push(String(self.$(this).val() == null ? '' : self.$(this).val()));
+      });
+    });
+    return parts.join(' ').toLowerCase();
+  };
+
+  /**
+   * A rendered table field's search input. The input is a sibling placed just before the
+   * bordered container (both live in the field's label wrapper), so it is never found
+   * inside `.nsd-table-field` - this is the one place that knows the relationship.
+   */
+  EntryDialog.prototype._tableSearchInput = function ($field) {
+    if (!$field || !$field.length) return this.$();
+    return $field.prev('.nsd-table-search');
+  };
+
+  /**
+   * Apply the table's search query to its rows. A non-matching row is marked
+   * `nsd-row-filtered` and hidden - never removed, so Save, dispatch and the row
+   * indices keep working - except the row currently being edited. Matching is
+   * computed for every row, so the "No matches" line is about matches rather
+   * than visibility. Also refreshes the header select-all state, so it runs
+   * after every rows rebuild and every row addition or removal.
+   */
+  EntryDialog.prototype._applyTableFilter = function ($field) {
+    if (!$field || !$field.length) return;
+    const mode = this._tableModes(this._getLayoutField($field.attr('data-field-name')));
+    const $query = this._tableSearchInput($field);
+    if (mode.search && $query.length) {
+      const self = this;
+      const query = String($query.val() == null ? '' : $query.val())
+        .trim()
+        .toLowerCase();
+      let matches = 0;
+      $field.find('.nsd-table-rows .nsd-table-row').each(function () {
+        const $row = self.$(this);
+        const isMatch = query === '' || self._tableRowSearchText($row).indexOf(query) !== -1;
+        if (isMatch) matches += 1;
+        // The row being edited stays visible, so it is never marked filtered.
+        const isFiltered = !isMatch && !$row.hasClass('active');
+        $row.toggleClass('nsd-row-filtered', isFiltered);
+        $row.css('display', isFiltered ? 'none' : '');
+      });
+      $field.find('.nsd-table-no-matches').toggle(query !== '' && matches === 0);
+    }
+    this._syncTableSelectAll($field);
+  };
+
   /** Resolve the layout field descriptor for the row's table field. */
   EntryDialog.prototype._getTableConfig = function ($row) {
     const $field = $row.closest('.nsd-table-field');
-    const fieldName = $field.data('field-name');
-    const field = (
-      this._activeFormLayout && Array.isArray(this._activeFormLayout.fields) ? this._activeFormLayout.fields : []
-    ).find(function (f) {
-      return f && f.name === fieldName;
-    });
+    // Read the raw attribute (never jQuery's coerced .data()) for the lookup.
+    const field = this._getLayoutField($field.attr('data-field-name'));
     return { field: field, columns: (field && field.columns) || [] };
   };
 
@@ -1574,7 +1994,9 @@ define([], function () {
   EntryDialog.prototype._rerenderTableRow = function ($row, active) {
     const cfg = this._getTableConfig($row);
     const entry = this._readTableRowValue($row);
+    const $field = $row.closest('.nsd-table-field');
     $row.replaceWith(this._buildTableRowHtml(cfg.columns, entry, cfg.field, active));
+    this._applyTableFilter($field);
   };
 
   /**
@@ -1634,29 +2056,71 @@ define([], function () {
     // Whole-row gate: field.validateRow runs on non-blank committed rows, after
     // per-column required/validate. false silently blocks (row stays active +
     // flagged) - no alert - consistent with the per-column validate path.
-    if (cfg.field && typeof cfg.field.validateRow === 'function') {
-      const rowCtx = this._buildCtx({ table: tableName, rowIndex: rowIndex, value: read.row });
-      let rowOk = true;
-      try {
-        rowOk = cfg.field.validateRow(read.row, rowCtx) !== false;
-      } catch (e) {
-        safeLog('error', `${MODULE_NAME}:validateRow`, (e && e.message) || e);
-        rowOk = true;
-      }
-      if (!rowOk) {
-        $row.addClass('nsd-field-invalid');
-        return 'invalid';
-      }
+    if (!this._runValidateRow(cfg.field, tableName, rowIndex, read.row)) {
+      $row.addClass('nsd-field-invalid');
+      return 'invalid';
     }
-    $row.find('.nsd-table-row-value').val(JSON.stringify(read.row));
-    this._rerenderTableRow($row, false);
-    this._editorDirty = true;
+    this._writeTableRowCommit($row, cfg, read.row, prevEntry, $field, rowIndex, {
+      noDispatch: !!(opts && opts.noDispatch),
+    });
+    return 'committed';
+  };
+
+  /**
+   * Run a table field's whole-row gate. Returns false when `validateRow` rejects
+   * the row (silently - the caller decides whether to flag, revert or re-render)
+   * and true when there is no gate or it passes. A throwing hook is logged and
+   * treated as a pass, like the per-column validate.
+   */
+  EntryDialog.prototype._runValidateRow = function (field, tableName, rowIndex, row) {
+    if (!field || typeof field.validateRow !== 'function') return true;
+    const rowCtx = this._buildCtx({ table: tableName, rowIndex: rowIndex, value: row });
+    let rowOk = true;
+    try {
+      rowOk = field.validateRow(row, rowCtx) !== false;
+    } catch (e) {
+      safeLog('error', `${MODULE_NAME}:validateRow`, (e && e.message) || e);
+      rowOk = true;
+    }
+    return rowOk;
+  };
+
+  /**
+   * Write a validated row and run its commit side effects: the hidden row JSON,
+   * the re-render (unless suppressed), the changed columns' onChange hooks and
+   * the table-field dispatch (unless suppressed). Shared by the OK path and the
+   * inline auto-commit, which suppresses the re-render (it must not lose focus
+   * or an open dropdown) and the dispatch (it publishes once itself) and marks
+   * the dialog dirty only when that publication is accepted.
+   */
+  EntryDialog.prototype._writeTableRowCommit = function ($row, cfg, row, prevEntry, $field, rowIndex, opts) {
+    // The inline path passes its descriptor/raw table name so its callbacks see a
+    // string in ctx.table; the OK path keeps jQuery's reading, as before.
+    const tableName =
+      opts && opts.tableName !== undefined
+        ? opts.tableName
+        : $field && $field.length
+          ? $field.data('field-name')
+          : cfg.field
+            ? cfg.field.name
+            : null;
+    $row.find('.nsd-table-row-value').val(JSON.stringify(row));
+    if (!(opts && opts.rerender === false)) this._rerenderTableRow($row, false);
+    // While an inline commit holds its publication guard, the column callbacks
+    // read and write the staged rows, so each successive write sees the previous
+    // one.
+    if ($field && $field.length && this._isTableGuarded(tableName)) {
+      this._tableStagedRows[String(tableName)] = this._readTableRows($field);
+    }
+    // The OK path marks the dialog dirty here; an inline commit marks it only
+    // when its single publication is accepted.
+    if (!(opts && opts.markDirty === false)) this._editorDirty = true;
     // Per-column onChange for changed cells
     for (const col of cfg.columns) {
       if (typeof col.onChange !== 'function') continue;
       const dk = this._colKey(col);
       const prevVal = prevEntry ? prevEntry[dk] : undefined;
-      const newVal = read.row[dk];
+      const newVal = row[dk];
       if (String(prevVal) === String(newVal)) continue;
       const colCtx = this._buildCtx({ table: tableName, column: col.name, rowIndex: rowIndex, value: newVal });
       // extend ctx to have row-scoped helpers already via _buildCtx
@@ -1666,12 +2130,11 @@ define([], function () {
         safeLog('error', `${MODULE_NAME}:onChange`, (e && e.message) || e);
       }
     }
-    // Generic table-field change dispatch (committed row value); the reload
-    // path passes { noDispatch: true } and dispatches once itself afterward.
-    if ($field.length && !(opts && opts.noDispatch)) {
+    // Generic table-field change dispatch (committed row value); the reload path
+    // and the inline auto-commit dispatch once themselves afterwards.
+    if ($field && $field.length && !(opts && opts.noDispatch)) {
       this._dispatchTableFieldChange($field.data('field-name'));
     }
-    return 'committed';
   };
 
   /**
@@ -1679,35 +2142,54 @@ define([], function () {
    * enter / change). On failure the cell is silently reverted to its committed
    * value and the row flagged .nsd-field-invalid. Empty values are skipped
    * here - empty is a commit-time / required concern. Single-select cells
-   * (no native change) still validate at commit.
+   * (no native change) still validate at commit. Returns true when the edit may
+   * be committed (no validator, an empty value, or a passing one); the inline
+   * auto-commit uses that result to decide whether to write the row.
    */
-  EntryDialog.prototype._validateTableCellLive = function ($el) {
-    if (!$el || !$el.length) return;
+  EntryDialog.prototype._validateTableCellLive = function ($el, known) {
+    if (!$el || !$el.length) return true;
     const $row = $el.closest('.nsd-table-row');
-    if (!$row.length) return;
+    if (!$row.length) return true;
     const cfg = this._getTableConfig($row);
-    if (!cfg || !cfg.field) return;
+    if (!cfg || !cfg.field) return true;
     const $cell = $el.is('.nsd-table-cell') ? $el : $el.closest('.nsd-table-cell');
     const dk = $el.attr('data-col-key') || ($cell.length ? $cell.attr('data-col-key') : null);
-    if (dk == null) return;
-    const col = (cfg.columns || []).filter(
-      function (c) {
-        return this._colKey(c) === dk;
-      }.bind(this)
-    )[0];
-    if (!col) return;
-    if (typeof col.validate !== 'function') return;
+    if (dk == null) return true;
+    const col =
+      known && known.col
+        ? known.col
+        : (cfg.columns || []).filter(
+            function (c) {
+              return this._colKey(c) === dk;
+            }.bind(this)
+          )[0];
+    if (!col) return true;
+    if (typeof col.validate !== 'function') return true;
     const $field = $cell.closest('.nsd-table-field');
-    const tableName = $field.length ? $field.data('field-name') : null;
-    const rowIndex = $field.length ? $field.find('.nsd-table-rows .nsd-table-row').index($row) : -1;
-    const read = this._readTableRowInputs($row, cfg.columns);
-    const val = read.row[dk];
+    // An inline commit passes the descriptor/raw table name and the row index it
+    // already resolved; a direct call keeps jQuery's reading, as before.
+    const tableName = known && known.tableName !== undefined ? known.tableName : $field.length ? $field.data('field-name') : null;
+    const rowIndex =
+      known && known.rowIndex != null
+        ? known.rowIndex
+        : $field.length
+          ? $field.find('.nsd-table-rows .nsd-table-row').index($row)
+          : -1;
+    // The inline commit already read the edited cell, so only a direct call reads
+    // every column here.
+    const val = known && 'value' in known ? known.value : this._readTableRowInputs($row, cfg.columns).row[dk];
     // Empty (or not-yet-entered) non-required values are allowed at edit time;
     // required gates them at commit. Also avoids Number('')-style NaN traps.
-    if (val === undefined || val === '') return;
+    if (val === undefined || val === '') return true;
     const colCtx = this._buildCtx({ table: tableName, column: col.name, rowIndex: rowIndex, value: val });
-    const colVisible = col.visible == null ? true : this._resolveProp(col.visible, colCtx);
-    if (!colVisible) return;
+    // Legacy path: a column the proposed value hides is not validated (unchanged).
+    // An inline cell was rendered as a live control and the user edited it, so its
+    // validator always runs - re-resolving `visible` with the proposed value would
+    // let that value hide the column and skip its validate.
+    if (!known) {
+      const colVisible = col.visible == null ? true : this._resolveProp(col.visible, colCtx);
+      if (!colVisible) return true;
+    }
     let ok = true;
     try {
       ok = col.validate(val, colCtx);
@@ -1715,23 +2197,59 @@ define([], function () {
       safeLog('error', `${MODULE_NAME}:validate`, (e && e.message) || e);
       ok = true;
     }
-    if (ok) return;
+    if (ok) return true;
     // Revert this cell to its committed value (from the hidden row JSON).
     const prevEntry = this._readTableRowValue($row);
-    const prevVal = prevEntry ? prevEntry[dk] : undefined;
+    this._revertTableCell($row, $el, col, prevEntry ? prevEntry[dk] : undefined);
+    return false;
+  };
+
+  /**
+   * Silently revert one table cell to its previously committed value and flag
+   * the row. The single-select wrapper is resolved INSIDE the cell, so a
+   * rejected pick restores the previous label as well as the hidden value.
+   */
+  EntryDialog.prototype._revertTableCell = function ($row, $el, col, prevVal) {
+    const $cell = $el.is('.nsd-table-cell') ? $el : $el.closest('.nsd-table-cell');
+    const isInlineCell = this._isInlineCellControl($el);
+    const $wrapper = $cell.find('.nsd-tag-input-wrapper').first();
+    if ($wrapper.length) {
+      const prevStr = prevVal != null ? String(prevVal) : '';
+      if (isInlineCell) {
+        // A live inline cell shows its committed value again, label included.
+        this._syncSelectValue($wrapper, prevStr);
+      } else {
+        // An ordinary active-row cell keeps the legacy display path: only the
+        // hidden value is restored; the option handler paints the label it always
+        // painted.
+        $wrapper.find('.nsd-select-value').val(prevStr);
+      }
+      // A live inline cell's baseline follows the restored value.
+      if (isInlineCell) this._recordCellBaseline($el);
+      $row.addClass('nsd-field-invalid');
+      return;
+    }
     const $ctrl = $el.is('input, select, textarea') ? $el : $cell.find('input, select, textarea').first();
     if ($ctrl.length) {
       if ($ctrl.attr('type') === 'checkbox') {
-        $ctrl.prop('checked', prevVal === true || prevVal === 1 || prevVal === '1' || prevVal === 'true');
-      } else if ($cell.hasClass('nsd-tag-input-wrapper')) {
-        const pv = prevVal != null ? String(prevVal) : '';
-        $cell.find('.nsd-select-value').val(pv);
-        if (this._syncSelectValue) this._syncSelectValue($cell, pv);
+        // A live inline cell restores the state its render shows (which also reads
+        // a seeded 'T' as checked); a default active row keeps exactly the
+        // coercion it had before, so its rejected-uncheck behavior is unchanged.
+        const checked =
+          prevVal === true ||
+          prevVal === 1 ||
+          prevVal === '1' ||
+          prevVal === 'true' ||
+          (prevVal === 'T' && isInlineCell);
+        $ctrl.prop('checked', checked);
       } else if (this._isNumericType(col.type)) {
         $ctrl.val(prevVal != null && prevVal !== '' ? this._formatNumber(prevVal, col.type, col) : '');
       } else if (col.type === 'date' || col.type === 'datetime') {
         const isDateTime = col.type !== 'date';
-        const p = prevVal != null && prevVal !== '' ? parseZoneDate(prevVal) : null;
+        // A live inline datetime cell shows the stored instant in local time, the
+        // same way it renders; the legacy path keeps parseZoneDate.
+        const parseDate = isInlineCell && isDateTime ? parseStoredDate : parseZoneDate;
+        const p = prevVal != null && prevVal !== '' ? parseDate(prevVal) : null;
         const pd = p && !isNaN(p.getTime()) ? p : null;
         $ctrl.val(pd ? (isDateTime ? this._toDatetimeLocal(pd) : toLocalDateStr(pd)) : '');
       } else if (col.type === 'time') {
@@ -1740,7 +2258,174 @@ define([], function () {
         $ctrl.val(prevVal != null ? String(prevVal) : '');
       }
     }
+    // A live inline cell's baseline follows the restored value, so Enter after a
+    // rejected edit sees the control as unedited again.
+    if (isInlineCell) this._recordCellBaseline($el);
     $row.addClass('nsd-field-invalid');
+  };
+
+  /**
+   * True when a control is a live cell: the control of an inline column inside
+   * an inline table. Rendering and auto-commit share this one predicate.
+   */
+  EntryDialog.prototype._isInlineCellControl = function ($el) {
+    const $row = $el.closest('.nsd-table-row');
+    if (!$row.length) return false;
+    const cfg = this._getTableConfig($row);
+    if (!cfg || !cfg.field) return false;
+    const mode = this._tableModes(cfg.field);
+    if (!mode.inlineTable) return false;
+    const dk = $el.attr('data-col-key');
+    if (dk == null) return false;
+    const col = (cfg.columns || []).find((c) => this._colKey(c) === dk);
+    return this._isInlineColumn(mode, col);
+  };
+
+  /**
+   * True when a freshly read cell value differs from the row's committed one. Date
+   * columns are compared as instants in their committed representation, so a
+   * serialized instant and the Date the control reads back for the same moment are
+   * equal in every timezone; an empty value matches a missing one, so an untouched
+   * cell is never a change.
+   */
+  EntryDialog.prototype._tableCellValuesEqual = function (col, committed, read) {
+    const isDateCol = !!col && (col.type === 'date' || col.type === 'datetime');
+    if (isDateCol) {
+      const key = function (value) {
+        if (value == null || value === '') return '';
+        const date = parseStoredDate(value);
+        return date && !isNaN(date.getTime()) ? date.toISOString() : '';
+      };
+      return key(committed) === key(read);
+    }
+    const isEmpty = function (value) {
+      return value == null || value === '';
+    };
+    if (isEmpty(committed) && isEmpty(read)) return true;
+    return String(committed) === String(read);
+  };
+
+  /**
+   * True when a live cell's control no longer shows what it was rendered with. The
+   * comparison uses the control's own DOM baseline (the `value` attribute it was
+   * rendered with, or `checked` for a checkbox), never the stored data: a control
+   * displays a formatted form (a datetime drops seconds, a number is grouped), so
+   * only that baseline tells whether the user edited it. A column `defaultValue`
+   * resolver is therefore never re-evaluated here.
+   */
+  EntryDialog.prototype._isInlineCellEdited = function ($el) {
+    if (!$el || !$el.length) return false;
+    const $ctrl = $el.is('input, textarea, select') ? $el : $el.find('input, textarea, select').first();
+    if (!$ctrl.length) return false;
+    // The baseline is the control's last ACCEPTED display value (recorded after a
+    // commit or a revert); until one is recorded it is the value the control was
+    // rendered with. Comparing display values keeps a rendered format (a datetime
+    // without seconds, a grouped number) from looking like an edit.
+    const baseline = $ctrl.data('nsdCellBaseline');
+    if (($ctrl.attr('type') || '') === 'checkbox') {
+      const accepted = baseline === undefined ? $ctrl.prop('defaultChecked') : baseline === true || baseline === 'true';
+      return $ctrl.prop('checked') !== accepted;
+    }
+    const accepted = baseline === undefined ? $ctrl.prop('defaultValue') : baseline;
+    const current = $ctrl.val();
+    return String(current == null ? '' : current) !== String(accepted == null ? '' : accepted);
+  };
+
+  /**
+   * Record a control's current display value as its accepted baseline, after an
+   * accepted inline commit or a successful revert, so the Enter fallback compares
+   * against the last committed value instead of the initial render.
+   */
+  EntryDialog.prototype._recordCellBaseline = function ($el) {
+    if (!$el || !$el.length) return;
+    const $ctrl = $el.is('input, textarea, select') ? $el : $el.find('input, textarea, select').first();
+    if (!$ctrl.length) return;
+    if (($ctrl.attr('type') || '') === 'checkbox') $ctrl.data('nsdCellBaseline', $ctrl.prop('checked') === true);
+    else $ctrl.data('nsdCellBaseline', String($ctrl.val() == null ? '' : $ctrl.val()));
+  };
+
+  /**
+   * Auto-commit one live cell edit on its `change` (blur / Enter / select pick).
+   * The edited control is merged over the row's previously committed value, so
+   * static, hidden and absent columns are never touched. Order: column
+   * `validate` -> `validateRow` -> write the row -> that column's onChange under
+   * the publication guard (which folds its own writes and any nested rebuild
+   * into this commit) -> release -> publish once. No implicit re-render, and
+   * `required` is enforced at Save, not here.
+   */
+  EntryDialog.prototype._commitTableCellInline = function ($el) {
+    const $row = $el.closest('.nsd-table-row');
+    if (!$row.length) return;
+    const cfg = this._getTableConfig($row);
+    if (!cfg || !cfg.field) return;
+    const mode = this._tableModes(cfg.field);
+    const dk = $el.attr('data-col-key');
+    const col = (cfg.columns || []).find((c) => this._colKey(c) === dk);
+    if (!this._isInlineColumn(mode, col)) return;
+    const $field = $row.closest('.nsd-table-field');
+    // Everything the inline path keys by uses the field's own attribute name, which
+    // is also the descriptor's name - so a table called 'null' or '123' is never
+    // coerced, and its callbacks receive that string as ctx.table.
+    const tableName = $field.length ? $field.attr('data-field-name') : null;
+    const rowIndex = $field.length ? $field.find('.nsd-table-rows .nsd-table-row').index($row) : -1;
+    const prevEntry = this._readTableRowValue($row);
+    const read = this._readTableRowInputs($row, [col]);
+    const nextEntry = Object.assign({}, prevEntry);
+    if (read.row[dk] === undefined) delete nextEntry[dk];
+    else nextEntry[dk] = read.row[dk];
+    // A re-entered or untouched value is not a commit: no write, no callback, no
+    // publication. Compared in the committed representation, so a date column
+    // (committed as a serialized instant) matches the Date the control reads back.
+    if (this._tableCellValuesEqual(col, prevEntry[dk], nextEntry[dk])) return;
+    // Column validate first - a rejected edit reverts the cell and stays clean.
+    // The edited column, its value and the row index were just read, so the shared
+    // validator does not read every column again.
+    if (!this._validateTableCellLive($el, { col: col, value: read.row[dk], rowIndex: rowIndex, tableName: tableName })) {
+      return;
+    }
+    // Then the whole-row gate, on a row that still holds a value (the ordinary
+    // `selected` key only counts as metadata on a selection-effective table).
+    const hasValue = this._tableRowHasValue(nextEntry, mode.selectable);
+    if (hasValue && !this._runValidateRow(cfg.field, tableName, rowIndex, nextEntry)) {
+      this._revertTableCell($row, $el, col, prevEntry[dk]);
+      return;
+    }
+    $row.removeClass('nsd-field-invalid');
+    // One pre-edit snapshot for the whole publication - values and flags, blank
+    // rows included, selectable or not. Neither a guarded setValue nor a callback
+    // write replaces it, so a rejected field validate restores the DOM exactly as
+    // it was before this edit (same row count, order and flags).
+    const snapshotKey = tableName;
+    if (snapshotKey != null) this._tableRollbackSnapshots[snapshotKey] = this._readTableRows($field);
+    // A new gesture for this edit. While the publication runs, a nested dispatch
+    // (a driver whose onChange reloads another table) must not restart it.
+    const wasPublishing = this._inlinePublication;
+    this._inlinePublication = true;
+    this._fieldChangeVisited = new Set();
+    this._holdTableGuard(tableName);
+    try {
+      this._writeTableRowCommit($row, cfg, nextEntry, prevEntry, $field, rowIndex, {
+        rerender: false,
+        noDispatch: true,
+        markDirty: false,
+        tableName: tableName,
+      });
+    } finally {
+      this._releaseTableGuard(tableName);
+      this._tableStagedRows[String(tableName)] = null;
+    }
+    try {
+      // The single publication of this edit, after the callback returned. A rejected
+      // publish consumes the snapshot to roll back.
+      if ($field.length) this._dispatchTableFieldChange(tableName);
+      // The accepted commit moves the control's baseline to what it now shows (a
+      // rebuild inside the callback re-rendered it, and the new control starts from
+      // its rendered value).
+      this._recordCellBaseline($el);
+    } finally {
+      this._inlinePublication = wasPublishing;
+      if (snapshotKey != null) delete this._tableRollbackSnapshots[snapshotKey];
+    }
   };
 
   /**
@@ -1749,30 +2434,22 @@ define([], function () {
    */
   EntryDialog.prototype._dispatchTableFieldChange = function (fieldName) {
     if (!fieldName) return;
-    const self = this;
-    const $editor = this._$editor;
-    if (!$editor || !$editor.length) return;
-    const $field = $editor
-      .find('.nsd-table-field')
-      .filter(function () {
-        return this.getAttribute('data-field-name') === fieldName;
-      })
-      .first();
+    const $field = this._findTableField(fieldName);
     if (!$field.length) return;
-    const rows = [];
-    $field.find('.nsd-table-rows .nsd-table-row-value').each(function () {
-      let entry = {};
-      try {
-        entry = JSON.parse(self.$(this).val() || '{}');
-      } catch (e) {
-        entry = {};
-      }
-      const hasValue = Object.keys(entry).some(function (k) {
-        return entry[k] !== undefined && entry[k] !== '';
-      });
-      if (hasValue) rows.push(entry);
-    });
-    this._onUserFieldChange(fieldName, rows);
+    // Publish under the field's own attribute name, so a name jQuery would have
+    // coerced (a table called 'null' or '123') still resolves its descriptor.
+    const name = $field.attr('data-field-name');
+    const field = this._getLayoutField(name);
+    const mode = field ? this._tableModes(field) : null;
+    const isSelectable = !!(mode && mode.selectable);
+    const rows = isSelectable
+      ? // Selection is Save-only: the dispatched value never carries a flag and
+        // never carries a blank row.
+        this._neutralTableRows(this._readTableRows($field))
+      : this._readTableRows($field).filter((row) => this._tableRowHasValue(row, false));
+    // Inside an inline publication this dispatch keeps that gesture's visited set
+    // (see _onUserFieldChange), so the edit publishes once and each field runs once.
+    this._onUserFieldChange(name, rows);
   };
 
   // ========== Tag Input Multi-Select ==========
@@ -2168,14 +2845,26 @@ define([], function () {
     if (!$editor || !$editor.length) return this;
 
     const normalized = this._normalizeFieldValue(field, value);
-    if (this._valuesEqual(this._editorValues[fieldName], normalized)) return this;
-
     const self = this;
     const findByName = function ($collection) {
       return $collection.filter(function () {
         return this.getAttribute('data-field-name') === fieldName;
       });
     };
+    // A table replacement is compared with the rows the DOM holds right now, so a
+    // reordering (even one that only moves a value-less row) or a flag change
+    // still repaints. While an inline commit holds its guard those rows are its
+    // staged rows - the published baseline is not touched until it finishes. Only
+    // the flagless rows reach the change pipeline.
+    const mode = type === 'table' ? this._tableModes(field) : null;
+    const isSelectable = !!(mode && mode.selectable);
+    const $tableField = type === 'table' ? findByName($editor.find('.nsd-table-field')).first() : null;
+    const published = isSelectable ? this._neutralTableRows(normalized) : normalized;
+    const staged = type === 'table' && this._isTableGuarded(fieldName) ? this._tableStagedRows[String(fieldName)] : null;
+    const committed = isSelectable
+      ? staged || this._readTableRows($tableField)
+      : staged || this._editorValues[fieldName];
+    if (this._valuesEqual(committed, normalized)) return this;
 
     if (type === 'select') {
       const $wrapper = findByName($editor.find('.nsd-tag-input-wrapper.nsd-single-select')).first();
@@ -2195,16 +2884,27 @@ define([], function () {
         self.$(this).prop('checked', sel.indexOf(String(self.$(this).data('val'))) !== -1);
       });
     } else if (type === 'table') {
-      const $field = findByName($editor.find('.nsd-table-field')).first();
+      const $field = $tableField;
       if ($field.length) {
         const cols = Array.isArray(field.columns) ? field.columns : [];
         const rowsArr = Array.isArray(normalized) ? normalized : [];
+        // Snapshot the rows - values and flags - so a rejected field validate can
+        // restore both as a unit. An inline commit keeps ONE pre-edit snapshot for
+        // its whole publication, so a guarded write never overwrites it.
+        if (isSelectable && !this._isTableGuarded(fieldName)) {
+          this._tableRollbackSnapshots[String(fieldName)] = this._readTableRows($field);
+        }
         let rowsHtml = '';
-        rowsArr.forEach(function (entry) {
-          rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false);
+        // Opted-in tables (selection, a real inline column, or search) rebuild rows
+        // with their index so column resolvers see the same ctx.rowIndex the initial
+        // render gives them.
+        const passRowIndex = isSelectable || this._hasInlineColumn(mode, cols) || mode.search;
+        rowsArr.forEach(function (entry, index) {
+          rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         }, this);
         $field.find('.nsd-table-rows').html(rowsHtml);
         $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+        this._applyTableFilter($field);
       }
     } else {
       // text / textarea / numeric / date / datetime: write the input value.
@@ -2234,7 +2934,13 @@ define([], function () {
       }
     }
 
-    this._processFieldChange(fieldName, normalized, { ignoreFieldChange: opts.ignoreFieldChange === true });
+    // An inline commit holds a per-table publication guard: its writes write the
+    // DOM and stage the rows, and the commit publishes once when it releases.
+    if (type === 'table' && this._isTableGuarded(fieldName)) {
+      this._tableStagedRows[String(fieldName)] = normalized;
+      return this;
+    }
+    this._processFieldChange(fieldName, published, { ignoreFieldChange: opts.ignoreFieldChange === true });
     return this;
   };
 
@@ -2316,14 +3022,19 @@ define([], function () {
     if (rows.length === 0 && (isTableReadonly || field.allowAdd === false)) {
       rowsHtml += '<div class="nsd-table-empty">No records available.</div>';
     }
-    rows.forEach(function (entry) {
-      rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false);
+    const rebuildMode = this._tableModes(field);
+    const passRowIndex = this._hasInlineColumn(rebuildMode, cols) || rebuildMode.search;
+    rows.forEach(function (entry, index) {
+      rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
     });
     $field.find('.nsd-table-rows').html(rowsHtml);
     $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
+    this._applyTableFilter($field);
     // Single dispatch for the whole reload so dependents/summary/onChange see
-    // the latest rows; a no-op when the committed rows did not change.
-    this._dispatchTableFieldChange(field.name);
+    // the latest rows; a no-op when the committed rows did not change. An
+    // in-flight inline commit publishes once itself, so the rebuild it triggers
+    // from a column callback stays silent.
+    if (!this._isTableGuarded(field.name)) this._dispatchTableFieldChange(field.name);
   };
 
   /**
@@ -2339,19 +3050,21 @@ define([], function () {
       values: values,
       value: undefined,
       getValue: function (n) {
+        // While an inline commit holds its guard, that table's reads see the
+        // committed edit it already wrote (the baseline is not touched).
+        const staged = n == null ? null : self._tableStagedRows[String(n)];
+        if (staged) return staged.slice();
         return self.getValue(n);
       },
       setValue: function (n, v, o) {
         return self.setValue(n, v, o);
       },
       getTableValue: function (table, col, idx) {
-        const arr = self.getValue(table);
-        if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return null;
-        const row = arr[idx];
+        const row = self._tableRowAt(table, idx);
         return row ? row[col] : null;
       },
       setTableValue: function (table, col, val, idx) {
-        const arr = self.getValue(table);
+        const arr = self._tableValueSource(table);
         if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return self;
         const copy = arr.slice();
         const row = Object.assign({}, copy[idx] || {});
@@ -2373,6 +3086,88 @@ define([], function () {
     }
     if (extra) Object.assign(base, extra);
     return base;
+  };
+
+  /**
+   * The rows a table-scoped ctx reads and writes. A selection-effective table
+   * reads its committed DOM rows - the only place the per-row `selected` flags
+   * live - once its rows are mounted, so a cell-level write keeps every flag
+   * and its true index. While the table is still being built (its column
+   * resolvers run before the markup is mounted) it keeps reading the working
+   * value, exactly as before.
+   */
+  EntryDialog.prototype._tableValueSource = function (tableName) {
+    if (tableName == null) return null;
+    // The staged rows of an in-flight inline commit win: the commit publishes
+    // once, after its column callback returns.
+    const staged = this._tableStagedRows[String(tableName)];
+    if (staged) return staged;
+    const field = this._getLayoutField(String(tableName));
+    const mode = field && field.type === 'table' ? this._tableModes(field) : null;
+    if (mode && mode.selectable) {
+      const $field = this._findTableField(tableName);
+      if ($field.length) return this._readTableRows($field);
+      // Before the table's markup is mounted a first-render resolver sees the raw
+      // seed - flags and blank rows intact - exactly what it saw before selection
+      // existed. The published baseline stays flagless.
+      const seed = this._tableSeedRows[String(tableName)];
+      if (Array.isArray(seed)) return seed.slice();
+    }
+    const value = this.getValue(String(tableName));
+    return Array.isArray(value) ? value : null;
+  };
+
+  /**
+   * One table row for a single-cell read, without parsing every row: the staged
+   * row of an in-flight inline commit, else the indexed committed row once the
+   * table is mounted, else the raw seed / working value.
+   */
+  EntryDialog.prototype._tableRowAt = function (tableName, idx) {
+    if (tableName == null || !(idx >= 0)) return null;
+    const staged = this._tableStagedRows[String(tableName)];
+    if (staged) return idx < staged.length ? staged[idx] : null;
+    const field = this._getLayoutField(String(tableName));
+    const mode = field && field.type === 'table' ? this._tableModes(field) : null;
+    if (mode && mode.selectable) {
+      const $field = this._findTableField(tableName);
+      if ($field.length) {
+        // Read the indexed child of the rows container directly: one element, one
+        // JSON parse, no full row collection per resolver call.
+        const $rows = $field.find('.nsd-table-rows');
+        const el = $rows.length ? $rows[0].children[idx] : null;
+        if (!el) return null;
+        const $row = this.$(el);
+        return $row.hasClass('nsd-table-row') ? this._readTableRowValue($row) : null;
+      }
+      const seed = this._tableSeedRows[String(tableName)];
+      return Array.isArray(seed) && idx < seed.length ? seed[idx] : null;
+    }
+    const value = this.getValue(String(tableName));
+    if (!Array.isArray(value) || idx >= value.length) return null;
+    return value[idx];
+  };
+
+  /**
+   * Per-table publication guard for an inline auto-commit. While it is held for
+   * a table, setValue writes the DOM but skips the change pipeline (staging the
+   * rows instead), a nested table rebuild skips its own dispatch, and the ctx
+   * reads the staged rows. The commit publishes exactly once after its column
+   * callback returns, so the comparison baseline (_editorValues) is never
+   * touched in between.
+   */
+  EntryDialog.prototype._holdTableGuard = function (tableName) {
+    if (tableName == null) return;
+    if (!this._tableGuard) this._tableGuard = new Set();
+    this._tableGuard.add(String(tableName));
+  };
+
+  EntryDialog.prototype._releaseTableGuard = function (tableName) {
+    if (!this._tableGuard || tableName == null) return;
+    this._tableGuard.delete(String(tableName));
+  };
+
+  EntryDialog.prototype._isTableGuarded = function (tableName) {
+    return tableName != null && !!this._tableGuard && this._tableGuard.has(String(tableName));
   };
 
   EntryDialog.prototype._resolveProp = function (prop, ctx) {
@@ -2488,7 +3283,10 @@ define([], function () {
    * per gesture and cycles are cut.
    */
   EntryDialog.prototype._onUserFieldChange = function (fieldName, rawValue) {
-    this._fieldChangeVisited = new Set();
+    // A dispatch nested inside an inline publication belongs to that gesture: a
+    // nested rebuild of another table must not restart the visited set, or a
+    // driver the column callback already ran would run again.
+    if (!this._inlinePublication) this._fieldChangeVisited = new Set();
     this._processFieldChange(fieldName, rawValue, {});
   };
 
@@ -2561,10 +3359,17 @@ define([], function () {
       const $field = findByName($editor.find('.nsd-table-field')).first();
       if ($field.length) {
         const cols = Array.isArray(field.columns) ? field.columns : [];
+        // A rejected table write restores the values AND the selection flags of
+        // the state right before the write (even when the rejected replacement
+        // reordered the rows).
+        const snapshot = self._tableRollbackSnapshots[fieldName];
+        delete self._tableRollbackSnapshots[fieldName];
         let rowsHtml = '';
-        const rowsArr = Array.isArray(prevValue) ? prevValue : [];
-        rowsArr.forEach(function (entry) {
-          rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false);
+        const rowsArr = Array.isArray(snapshot) ? snapshot : Array.isArray(prevValue) ? prevValue : [];
+        const rollbackMode = self._tableModes(field);
+        const passRowIndex = self._hasInlineColumn(rollbackMode, cols) || rollbackMode.search;
+        rowsArr.forEach(function (entry, index) {
+          rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         });
         $field.find('.nsd-table-rows').html(rowsHtml);
         if (
@@ -2576,6 +3381,7 @@ define([], function () {
           if (!$field.find('.nsd-table-empty').length)
             $field.find('.nsd-table-rows').html('<div class="nsd-table-empty">No records available.</div>');
         }
+        self._applyTableFilter($field);
       }
     }
   };
@@ -2652,34 +3458,55 @@ define([], function () {
       const tf = tableConfig[ti];
       const $tf = this._$editor.find(`[data-field-name="${tf.name}"].nsd-table-field`).first();
       if (!$tf.length) continue;
+      const mode = this._tableModes(tf);
+      // A selection-effective table validates only the rows it returns; a table
+      // with an inline column validates every non-empty row (both resolve each
+      // column's `required`, so a function-valued one gates Save too). Every
+      // other table keeps the legacy literal `col.required === true` gate on
+      // every non-empty row.
+      const resolvesRequired = mode.selectable || this._hasInlineColumn(mode, tf.columns);
       const rows = [];
-      $tf.find('.nsd-table-rows .nsd-table-row-value').each(function () {
-        let entry = {};
-        try {
-          entry = JSON.parse(self.$(this).val() || '{}');
-        } catch (e) {
-          entry = {};
-        }
-        rows.push(entry);
+      this._readTableRows($tf).forEach(function (row, index) {
+        if (self._tableRowHasValue(row, mode.selectable)) rows.push({ row: row, index: index });
       });
-      const nonEmpty = rows.filter(function (r) {
-        return Object.keys(r).some(function (k) {
-          return r[k] !== undefined && r[k] !== '';
-        });
-      });
+      const targets = mode.selectable
+        ? rows.filter(function (entry) {
+            return entry.row.selected === true;
+          })
+        : rows;
       let invalid = null;
-      for (let ri = 0; ri < nonEmpty.length && !invalid; ri++) {
+      for (let ri = 0; ri < targets.length && !invalid; ri++) {
+        const target = targets[ri];
         for (const col of tf.columns || []) {
-          if (col.required === true) {
-            const v = nonEmpty[ri][this._colKey(col)];
-            if (v === undefined || v === '') {
-              invalid = { label: tf.label || tf.name, colLabel: col.label || this._colKey(col) };
-              break;
-            }
+          const dk = this._colKey(col);
+          let isRequired;
+          if (resolvesRequired) {
+            // A hidden column has no control, so its value comes from the committed
+            // row; the approved gate does not exempt it - a hidden required column
+            // gates the rows that would be returned, exactly like a visible one.
+            const colCtx = this._buildCtx({
+              table: tf.name,
+              column: col.name,
+              rowIndex: target.index,
+              value: target.row[dk],
+            });
+            isRequired = this._resolveProp(col.required, colCtx) === true;
+          } else {
+            isRequired = col.required === true;
+          }
+          if (!isRequired) continue;
+          const v = target.row[dk];
+          // The new modes treat null as missing too (a checked row or a non-empty
+          // inline row must not pass with a null in a required column); the legacy
+          // literal gate keeps its exact check.
+          const isMissing = v === undefined || v === '' || (resolvesRequired && v === null);
+          if (isMissing) {
+            invalid = { label: tf.label || tf.name, colLabel: col.label || dk };
+            break;
           }
         }
       }
-      if (!invalid && tf.required === true && nonEmpty.length === 0) {
+      if (!invalid && tf.required === true && targets.length === 0) {
         invalid = { label: tf.label || tf.name, colLabel: '' };
       }
       if (invalid) {
@@ -2765,26 +3592,28 @@ define([], function () {
     });
 
     // Save table fields (arrays of row objects): read the committed hidden row
-    // values; rows with no values at all are dropped
+    // values; rows with no values at all are dropped. A selection-effective
+    // table returns only its checked rows, each carrying `selected: true`;
+    // every other table returns every non-empty row unchanged.
     this._$editor.find('.nsd-table-field').each(function () {
-      const fieldName = self.$(this).data('field-name');
-      const rows = [];
-      self
-        .$(this)
-        .find('.nsd-table-rows .nsd-table-row-value')
-        .each(function () {
-          let entry = {};
-          try {
-            entry = JSON.parse(self.$(this).val() || '{}');
-          } catch (e) {
-            entry = {};
-          }
-          const hasValue = Object.keys(entry).some(function (k) {
-            return entry[k] !== undefined && entry[k] !== '';
-          });
-          if (hasValue) rows.push(entry);
+      const fieldName = self.$(this).attr('data-field-name');
+      const tf = self._getLayoutField(fieldName);
+      const mode = self._tableModes(tf);
+      const rows = self._readTableRows(self.$(this)).filter(function (row) {
+        return self._tableRowHasValue(row, mode.selectable);
+      });
+      if (!mode.selectable) {
+        updatedData[fieldName] = rows;
+        return;
+      }
+      const checked = rows
+        .filter(function (row) {
+          return row.selected === true;
+        })
+        .map(function (row) {
+          return Object.assign({}, row, { selected: true });
         });
-      updatedData[fieldName] = rows;
+      updatedData[fieldName] = checked;
     });
 
     return this._resolveCommit(updatedData);
