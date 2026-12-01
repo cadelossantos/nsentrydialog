@@ -843,11 +843,13 @@
       }
 
       // ---- Demo: one table that is both selectable and inline-editable ----
+      // The table is wider than the dialog, so it scrolls horizontally - drag the bottom
+      // scrollbar (or shift+wheel) to reach Notes, Due, Priority, Owner, Total and Ref.
       // Try: tick / untick the row checkboxes (the header box ticks every visible row),
-      // then edit a Name, Qty or Status cell and tab out - each edit auto-commits and
-      // bumps the onChange count and the published value above the table. Type a negative
-      // Qty to watch the cell revert. Save returns ONLY the checked rows, with their
-      // edited values and selected: true, in the status panel below.
+      // then edit a Name, Qty, Status, Notes, Due, Priority or Ref cell and tab out - each
+      // edit auto-commits and bumps the onChange count and the published value above the
+      // table. Type a negative Qty to watch the cell revert. Save returns ONLY the checked
+      // rows, with their edited values and selected: true, in the status panel below.
       function openBoth() {
 	      let tickCount = 0;
 
@@ -866,7 +868,13 @@
 						      validate: (value) => value === '' || Number(value) >= 0 },
 					      { name: 'status', label: 'Status (live)', type: 'select', width: 150, readonly: false,
 						      options: [ { id: 'open', text: 'Open' }, { id: 'hold', text: 'On hold' }, { id: 'closed', text: 'Closed' } ] },
-					      { name: 'price', label: 'Price', type: 'currency', width: 100 }
+					      { name: 'price', label: 'Price', type: 'currency', width: 100 },
+					      { name: 'notes', label: 'Notes (live)', type: 'text', width: 200, readonly: false },
+					      { name: 'due', label: 'Due (live)', type: 'date', width: 140, readonly: false },
+					      { name: 'priority', label: 'Priority (live)', type: 'integer', width: 100, readonly: false },
+					      { name: 'owner', label: 'Owner', type: 'text', width: 150 },
+					      { name: 'total', label: 'Total', type: 'currency', width: 120 },
+					      { name: 'ref', label: 'Ref (live)', type: 'text', width: 160, readonly: false }
 				      ],
 				      onChange: (ctx) => {
 					      tickCount += 1;
@@ -885,11 +893,16 @@
 		      tickCount: '0',
 		      tickPayload: '(no publication yet)',
 		      orders: [
-			      { code: 'L-1001', name: 'Bracket', qty: 4, status: 'open', price: 12.5 },
-			      { code: 'L-1002', name: 'Housing', qty: 2, status: 'hold', price: 30, selected: true },
-			      { code: 'L-1003', name: 'Gasket', qty: 10, status: 'open', price: 1.25 },
-			      { code: 'L-1004', name: 'Shaft', qty: 1, status: 'closed', price: 88, selected: true },
-			      { code: 'L-1005', name: 'Washer', qty: 25, status: 'open', price: 0.4 }
+			      { code: 'L-1001', name: 'Bracket', qty: 4, status: 'open', price: 12.5,
+				      notes: 'plain steel', due: '2026-12-10', priority: 2, owner: 'ann', total: 50, ref: 'R-01' },
+			      { code: 'L-1002', name: 'Housing', qty: 2, status: 'hold', price: 30, selected: true,
+				      notes: 'check the fit', due: '2026-12-11', priority: 1, owner: 'bo', total: 60, ref: 'R-02' },
+			      { code: 'L-1003', name: 'Gasket', qty: 10, status: 'open', price: 1.25,
+				      notes: 'spare set', due: '2026-12-12', priority: 3, owner: 'cy', total: 12.5, ref: 'R-03' },
+			      { code: 'L-1004', name: 'Shaft', qty: 1, status: 'closed', price: 88, selected: true,
+				      notes: 'urgent rework', due: '2026-12-13', priority: 2, owner: 'ann', total: 88, ref: 'R-04' },
+			      { code: 'L-1005', name: 'Washer', qty: 25, status: 'open', price: 0.4,
+				      notes: '', due: '2026-12-14', priority: 3, owner: 'bo', total: 10, ref: 'R-05' }
 		      ]
 	      };
 	      openDemo(layout, data);
