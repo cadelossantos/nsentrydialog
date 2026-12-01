@@ -126,13 +126,22 @@ dialog's lifetime, so the rendered controls, the handlers and Save always agree.
 | literal table `readonly: true` (no `view` layout) + a column with literal `readonly: false` | That column's cells are live controls that auto-commit on change; every other column stays static. |
 | `search: true` on any table | A search box above the table body filters the rows by their displayed text. |
 
-A `readonly` resolver (whatever it returns) and a `view: true` layout opt into
-neither selection nor inline cells: static cells, no checkbox column, no live
-cells. `search` is **independent of both** - any table declaring literal
-`search: true` gets the box, including a resolver-readonly table and a table in a
-`view: true` layout - and only a non-literal (resolver-valued) `search` opts out.
-These props are read as literals only, so resolver-valued `selectable` / `search`
-and a resolver-valued `readonly` render exactly what they render today.
+A table that is **not** literally `readonly: true` opts into neither selection
+nor inline cells, and keeps the ordinary active-row interaction: click a row to
+activate it, OK / Cancel / Remove, `+ Add row` per `allowAdd`. That includes a
+table whose `readonly` is a **resolver**: whatever it returns, no checkbox column
+and no live cells appear, and a resolver returning `false` leaves the table fully
+interactive (a resolver returning `true` dims its fields, as before). A
+`view: true` layout is the same for selection and inline cells: static cells, no
+checkbox column, no live cells.
+
+`search` is **independent of all of that**: any table declaring literal
+`search: true` gets the box - an interactive table, a resolver-readonly one, a
+table in a `view: true` layout. It is opted out by omitting the prop or by any
+value other than literal `true` (`search: false`, a resolver, ...), and the same
+holds for `selectable`: these props are read as literals only, so
+resolver-valued `selectable` / `search` and a resolver-valued `readonly` change
+nothing about the render or the interaction.
 
 **Selection (`selectable`).** A selectable table is add-free and its rows never
 activate. Each row's `selected` flag lives only in that row's committed value, so
@@ -175,9 +184,14 @@ checkbox click), merged over that row's committed value, so static, hidden
 (`visible: false`) and unrendered columns keep their values. Enter commits a live
 text / number / date cell and leaves focus in that cell - the table's `onChange`
 still fires exactly once (a native `change` and the Enter fallback are
-idempotent). A live `textarea` keeps its normal Enter (newline) and commits on
-its `change`, i.e. on blur. Cells of a default interactive table are unaffected.
-The row is not re-rendered by the commit, so focus and an open dropdown survive.
+idempotent). A live `date` / `datetime` column also commits **once per instant**:
+its committed value is an ISO string while the control reads back a `Date`, so
+the two events for the same instant are compared in the committed
+representation and the second one is a no-op - neither that column's `validate`
+nor its `onChange` runs twice. A live `textarea` keeps its normal Enter
+(newline) and commits on its `change`, i.e. on blur. Cells of a default
+interactive table are unaffected. The row is not re-rendered by the commit, so
+focus and an open dropdown survive.
 
 Order of an inline commit and its single publication:
 
@@ -188,17 +202,31 @@ Order of an inline commit and its single publication:
    `ctx.reloadOptions` rebuild it triggers through a driver field, are folded into
    this commit, each write seeing the previous one,
 5. one publication: field `validate` -> dialog dirty -> summary/dependents -> the
-   table field's `onChange`, exactly once, after the callback returned.
+   table field's `onChange`, exactly once, after the callback returned. That
+   publication stays inside the callback's gesture, so a field the callback
+   already wrote does not run its own `onChange` a second time.
 
-A `validate` or `validateRow` rejection silently reverts the cell to its previous
-value and flags the row: nothing is written, no `onChange` fires, the dialog stays
-clean. A single-select cell re-syncs its label, so a rejected pick shows the
-previous option again. `required` is **not** enforced per cell - Save gates it: a
-row holding any value must fill its required columns (a resolver-valued
-`required` included), a row with no values at all is dropped as a blank row
-without an alert, and on a selectable table only the returned (checked) rows are
-validated, so an unchecked row never blocks Save. A table that opts into nothing
-keeps the previous gate: only a literal `required: true` column blocks Save.
+Two different rejections, at two different points of that order:
+
+- A column `validate` (step 1) or a table `validateRow` (step 2) rejection happens
+  **before any callback**: the edited cell silently reverts to its previous
+  value, the row is flagged, no column `onChange` runs, nothing is published and
+  the dialog stays clean. A single-select cell re-syncs its label, so a rejected
+  pick shows the previous option again.
+- A **table-field** `validate` rejection (step 5, i.e. after the column callback
+  already ran) rolls the whole table back to the rows as they were just before
+  the edit - values, `selected` flags, blank rows, row count and order - so the
+  callback's writes to the table are discarded, its `reloadOptions` rebuild
+  included. The table field's `onChange` never fires, the dialog is not marked
+  dirty by that edit, and the edit gets exactly one publication attempt. Writes
+  the callback made to *other* fields are already committed and stay.
+
+`required` is **not** enforced per cell - Save gates it: a row holding any value
+must fill its required columns (a resolver-valued `required` included), a row with
+no values at all is dropped as a blank row without an alert, and on a selectable
+table only the returned (checked) rows are validated, so an unchecked row never
+blocks Save. A table that opts into nothing keeps the previous gate: only a
+literal `required: true` column blocks Save.
 
 **Search.** `search: true` renders a search box above the table body; on every
 keystroke it hides the rows whose displayed text does not contain the query
@@ -217,8 +245,8 @@ explicit `setValue('<table>', rows)` takes the supplied `selected` flags (see
 Selection).
 
 **Dirty tracking.** Toggling a checkbox and an accepted inline edit mark the
-dialog dirty, so closing it prompts to discard; typing in the search box and a
-rejected inline edit do not.
+dialog dirty, so closing it prompts to discard; typing in the table search box,
+filtering a live select cell's own choice list, and a rejected inline edit do not.
 
 ### `ctx`
 

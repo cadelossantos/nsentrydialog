@@ -141,9 +141,19 @@
 				      ],
 				      rowInit: () => ({ qty: 1 }) },
 
-			      { name: 'display', label: 'Asset Log (reload empties below)', type: 'select', colspan: 3, break: true,
-				      options: [ { id: 'Details', text: 'Details' }, { id: 'Minimal', text: 'Minimal' } ],
-				      onChange: (ctx) => { ctx.setValue('assetLog', ctx.getValue('display') === 'Details' ? [{ assetCode: 'NG-1', qty: 1 }] : []); ctx.reloadOptions('assetCode'); } },
+			      { name: 'display', label: 'Asset Log (empties below; the last option skips the reload)', type: 'select', colspan: 3, break: true,
+				      options: [
+					      { id: 'Details', text: 'Details' },
+					      { id: 'Minimal', text: 'Minimal (setValue + reloadOptions)' },
+					      { id: 'NoReload', text: 'No reload (setValue([]) only)' }
+				      ],
+				      // 'NoReload' proves A6.4: a table emptied by setValue alone keeps NO placeholder
+				      // line, while both reload paths re-add "No records available.".
+				      onChange: (ctx) => {
+					      const mode = ctx.getValue('display');
+					      ctx.setValue('assetLog', mode === 'Details' ? [{ assetCode: 'NG-1', qty: 1 }] : []);
+					      if (mode !== 'NoReload') ctx.reloadOptions('assetCode');
+				      } },
 			      // View dialog only: a `view: true` layout never shows a checkbox column or a
 			      // live cell, even with literal `readonly: true` + `selectable: true`
 			      // (A1.9). `undefined` keeps the edit demo's descriptor as before.
@@ -332,6 +342,9 @@
 		      title: 'Selectable rows',
 		      fields: [
 			      { name: 'pickCount', label: 'Table (a) onChange count', type: 'text', readonly: true, colspan: 1 },
+			      // The value table (a) published to its onChange (flags stripped, blank rows dropped).
+			      // An unchanged write publishes nothing, so this text only moves on a real publication.
+			      { name: 'pickPayload', label: 'Table (a) last published value', type: 'text', readonly: true, colspan: 2 },
 			      { name: 'route', label: 'Route (reloads the lane column)', type: 'select', colspan: 1,
 				      options: [ { id: 'A', text: 'Route A' }, { id: 'B', text: 'Route B' } ],
 				      onChange: (ctx) => ctx.reloadOptions('lane') },
@@ -367,6 +380,8 @@
 				      onChange: (ctx) => {
 					      pickCount += 1;
 					      ctx.setValue('pickCount', String(pickCount));
+					      // ctx.value is exactly what this table published: no `selected` key, no blank row.
+					      ctx.setValue('pickPayload', JSON.stringify(ctx.value));
 				      } },
 
 			      { name: 'logRows', label: 'Log rows (search only - no checkbox column)', type: 'table', colspan: 3, break: true,
@@ -406,6 +421,7 @@
 
 	      const data = {
 		      pickCount: '0',
+		      pickPayload: '(no publication yet)',
 		      route: 'A',
 		      mode: '',
 		      poke: '',
@@ -454,11 +470,11 @@
 	      const swapRows = (mode) => {
 		      const qty = mode === 'ok' ? 3 : 9;
 		      return [
-			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: qty, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
-			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
-			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', note: '' },
-			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
-			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', note: '' }
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: qty, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', boom: '', note: '' }
 		      ];
 	      };
 
@@ -510,12 +526,25 @@
 							      ctx.setValue('hookDriver', ctx.getValue('hookDriver') === 'bump' ? 'idle' : 'bump');
 							      logOrdered(ctx, '3 callback returned');
 						      } },
+					      // A callback write that passes the row gate (qty <= 4) but fails the table-field
+					      // validate at publication: the callback runs and is logged, then the table rolls
+					      // back to its pre-edit rows and no onChange fires. The log readback is itself a
+					      // field write, so it dirties the dialog - use the qty cases for A5.14.
+					      { name: 'boom', label: 'Boom (callback write fails the table validate)', type: 'text', width: 230, readonly: false,
+						      onChange: (ctx) => {
+							      ordered.length = 0;
+							      logOrdered(ctx, 'B 1 callback write (rejected at publication)');
+							      ctx.setTableValue('inlineRows', 'boom', 'FAIL', ctx.rowIndex);
+						      } },
 					      // Enter in this live textarea inserts a newline; the value commits on
 					      // change (blur), unlike the live text / number / date cells.
 					      { name: 'note', label: 'Note (live textarea: Enter = newline)', type: 'textarea', width: 160, readonly: false }
 				      ],
 				      validateRow: (value) => value.qty == null || value.qty === '' || Number(value.qty) <= 4,
-				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) => row.qty == null || row.qty === '' || Number(row.qty) <= 5),
+				      // The field gate rejects the `swap` driver's qty 9 rows and any `boom` value a
+				      // callback wrote - so it runs AFTER that column's callback already ran.
+				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) =>
+					      (row.qty == null || row.qty === '' || Number(row.qty) <= 5) && row.boom !== 'FAIL'),
 				      onChange: (ctx) => {
 					      inlineCount += 1;
 					      ctx.setValue('inlineCount', String(inlineCount));
@@ -582,11 +611,11 @@
 		      // R-01 is the seeded checked row; the last row ("Temp") has no static or
 		      // hidden value, so clearing its live cells must drop it on Save (A5.13).
 		      inlineRows: [
-			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', note: '', selected: true },
-			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', note: '' },
-			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
-			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: 1, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', note: '' },
-			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', note: '' }
+			      { code: 'R-01', hint: 'h1', frozen: 'f1', qty: 2, label: 'Alpha', cost: 10.5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '', selected: true },
+			      { code: 'R-02', hint: 'h2', frozen: 'f2', qty: 3, label: 'Beta', cost: 22, status: 'HOLD', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-03', hint: 'h3', frozen: 'f3', qty: 1, label: 'Gamma', cost: 5, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: 'R-04', hint: 'h4', frozen: 'f4', qty: 1, label: 'Delta', cost: 1, status: 'OK', memo: '', memo2: '', hook: '', boom: '', note: '' },
+			      { code: '', hint: '', frozen: '', qty: '', label: 'Temp', cost: '', status: '', memo: '', memo2: '', hook: '', boom: '', note: '' }
 		      ],
 		      // Blank row first: the raw seed keeps it (and row 1's flag), so a pre-mount
 		      // resolver reads index 0 = blank and index 1 = the checked row.
