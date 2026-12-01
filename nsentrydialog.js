@@ -280,6 +280,9 @@ define([], function () {
     // Table features: the rows a rejected table write restores. Values and
     // selection flags are snapshotted and restored as a unit.
     this._tableRollbackSnapshots = {};
+    // The raw seeded rows of a selection-effective table, kept for the column
+    // resolvers that read the table while its markup is not mounted yet.
+    this._tableSeedRows = {};
     // Per-table publication guard for an inline auto-commit: the tables it is
     // held for, and the rows staged while it is held.
     this._tableGuard = null;
@@ -610,10 +613,12 @@ define([], function () {
       $wrapper.find('.nsd-tag-option').removeClass('selected');
       $option.addClass('selected');
       $wrapper.find('.nsd-tag-dropdown').hide();
-      // A table cell's commit may have rejected the pick (the change above is
-      // synchronous); re-sync its display from the committed value so the
-      // rejected label never sticks. Top-level selects are untouched.
-      if ($wrapper.closest('.nsd-table-cell').length) self._syncSelectValue($wrapper, $hidden.val());
+      // A table cell's commit runs synchronously inside the change above and may
+      // have rejected or replaced the pick; only then is the display re-synced
+      // from the committed value. An accepted pick keeps the path above untouched.
+      if ($wrapper.closest('.nsd-table-cell').length && String($hidden.val()) !== String(val)) {
+        self._syncSelectValue($wrapper, $hidden.val());
+      }
     });
 
     // Single-select: search filter in dropdown
@@ -718,6 +723,18 @@ define([], function () {
       self._applyTableFilter($field);
     });
 
+    // Enter commits a live text / number / date cell where a browser does not fire
+    // `change` on Enter (the commit is idempotent: an unchanged value does
+    // nothing, and a native change that follows finds an equal value). A live
+    // textarea keeps its normal Enter (newline) and commits on blur / change.
+    this._$editor.on('keydown', '.nsd-table-cell input, .nsd-table-cell textarea', function (e) {
+      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      const $el = self.$(this);
+      if ($el.is('textarea')) return;
+      if (!self._isInlineCellControl($el)) return;
+      self._commitTableCellInline($el);
+    });
+
     // Live per-cell table validation: a column's validate runs the moment a cell
     // is edited (not just on OK). Invalid edits silently revert + flag the row.
     // A live cell of an inline table auto-commits instead (its own commit runs
@@ -781,6 +798,7 @@ define([], function () {
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
     this._tableRollbackSnapshots = {};
+    this._tableSeedRows = {};
     this._tableGuard = null;
     this._tableStagedRows = {};
     const seedFields = Array.isArray(formLayout.fields) ? formLayout.fields : [];
@@ -792,6 +810,8 @@ define([], function () {
       // after opening cannot look like a change.
       if (f.type === 'table' && this._tableModes(f).selectable) {
         this._editorValues[f.name] = this._neutralTableRows(data[f.name]);
+        // A pre-mount read by a column resolver keeps seeing the raw seed.
+        this._tableSeedRows[f.name] = Array.isArray(data[f.name]) ? data[f.name].slice() : [];
       } else {
         this._editorValues[f.name] = data[f.name];
       }
@@ -1373,8 +1393,12 @@ define([], function () {
   EntryDialog.prototype._getLayoutField = function (fieldName) {
     const layout = this._activeFormLayout;
     let fields = layout && Array.isArray(layout.fields) ? layout.fields : [];
+    // Compare as strings: a DOM attribute read through jQuery's .data() coerces a
+    // numeric-looking name ('123') to a number, and a descriptor lookup by that
+    // number must still find the field.
+    const name = fieldName == null ? null : String(fieldName);
     for (let i = 0; i < fields.length; i++) {
-      if (fields[i] && fields[i].name === fieldName) return fields[i];
+      if (fields[i] && fields[i].name != null && String(fields[i].name) === name) return fields[i];
     }
     return null;
   };
@@ -1756,16 +1780,27 @@ define([], function () {
     $row.find('.nsd-table-row-cells .nsd-table-cell').each(function () {
       const $cell = self.$(this);
       if ($cell.hasClass('nsd-table-select-cell')) return;
-      const $checkbox = $cell.find('input[type="checkbox"]');
-      if ($checkbox.length) parts.push($checkbox.prop('checked') ? 'yes' : 'no');
+      // A single-select cell matches its displayed label only - never its hidden
+      // value, its options or its dropdown's option-search text.
+      const $select = $cell.find('.nsd-tag-input-wrapper.nsd-single-select');
+      if ($select.length) {
+        parts.push($select.find('.nsd-select-label').text());
+        return;
+      }
+      const $static = $cell.find('.nsd-table-static');
+      if ($static.length) {
+        parts.push($static.text());
+        return;
+      }
+      const $checkbox = $cell.find('input[type="checkbox"]').first();
+      if ($checkbox.length) {
+        parts.push($checkbox.prop('checked') ? 'yes' : 'no');
+        return;
+      }
+      // A live cell matches its current value.
       $cell.find('input, textarea, select').each(function () {
-        if (this.type === 'checkbox' || this.type === 'hidden') return;
         parts.push(String(self.$(this).val() == null ? '' : self.$(this).val()));
       });
-      const $static = $cell.find('.nsd-table-static');
-      if ($static.length) parts.push($static.text());
-      const $label = $cell.find('.nsd-select-label');
-      if ($label.length) parts.push($label.text());
     });
     return parts.join(' ').toLowerCase();
   };
@@ -1802,33 +1837,11 @@ define([], function () {
     this._syncTableSelectAll($field);
   };
 
-  /**
-   * True when a supplied table value carries the same selection flags as the
-   * committed rows, so an identical-values replacement that only changes (or
-   * drops) the flags still repaints the checkboxes.
-   */
-  EntryDialog.prototype._tableFlagsEqual = function ($field, rows) {
-    if (!$field || !$field.length) return false;
-    const supplied = Array.isArray(rows) ? rows : [];
-    const committed = this._readTableRows($field);
-    if (committed.length !== supplied.length) return false;
-    for (let i = 0; i < committed.length; i++) {
-      const committedFlag = committed[i].selected === true;
-      const suppliedFlag = !!supplied[i] && supplied[i].selected === true;
-      if (committedFlag !== suppliedFlag) return false;
-    }
-    return true;
-  };
-
   /** Resolve the layout field descriptor for the row's table field. */
   EntryDialog.prototype._getTableConfig = function ($row) {
     const $field = $row.closest('.nsd-table-field');
-    const fieldName = $field.data('field-name');
-    const field = (
-      this._activeFormLayout && Array.isArray(this._activeFormLayout.fields) ? this._activeFormLayout.fields : []
-    ).find(function (f) {
-      return f && f.name === fieldName;
-    });
+    // Read the raw attribute (never jQuery's coerced .data()) for the lookup.
+    const field = this._getLayoutField($field.attr('data-field-name'));
     return { field: field, columns: (field && field.columns) || [] };
   };
 
@@ -1941,19 +1954,9 @@ define([], function () {
     // Whole-row gate: field.validateRow runs on non-blank committed rows, after
     // per-column required/validate. false silently blocks (row stays active +
     // flagged) - no alert - consistent with the per-column validate path.
-    if (cfg.field && typeof cfg.field.validateRow === 'function') {
-      const rowCtx = this._buildCtx({ table: tableName, rowIndex: rowIndex, value: read.row });
-      let rowOk = true;
-      try {
-        rowOk = cfg.field.validateRow(read.row, rowCtx) !== false;
-      } catch (e) {
-        safeLog('error', `${MODULE_NAME}:validateRow`, (e && e.message) || e);
-        rowOk = true;
-      }
-      if (!rowOk) {
-        $row.addClass('nsd-field-invalid');
-        return 'invalid';
-      }
+    if (!this._runValidateRow(cfg.field, tableName, rowIndex, read.row)) {
+      $row.addClass('nsd-field-invalid');
+      return 'invalid';
     }
     this._writeTableRowCommit($row, cfg, read.row, prevEntry, $field, rowIndex, {
       noDispatch: !!(opts && opts.noDispatch),
@@ -1962,11 +1965,31 @@ define([], function () {
   };
 
   /**
+   * Run a table field's whole-row gate. Returns false when `validateRow` rejects
+   * the row (silently - the caller decides whether to flag, revert or re-render)
+   * and true when there is no gate or it passes. A throwing hook is logged and
+   * treated as a pass, like the per-column validate.
+   */
+  EntryDialog.prototype._runValidateRow = function (field, tableName, rowIndex, row) {
+    if (!field || typeof field.validateRow !== 'function') return true;
+    const rowCtx = this._buildCtx({ table: tableName, rowIndex: rowIndex, value: row });
+    let rowOk = true;
+    try {
+      rowOk = field.validateRow(row, rowCtx) !== false;
+    } catch (e) {
+      safeLog('error', `${MODULE_NAME}:validateRow`, (e && e.message) || e);
+      rowOk = true;
+    }
+    return rowOk;
+  };
+
+  /**
    * Write a validated row and run its commit side effects: the hidden row JSON,
    * the re-render (unless suppressed), the changed columns' onChange hooks and
    * the table-field dispatch (unless suppressed). Shared by the OK path and the
    * inline auto-commit, which suppresses the re-render (it must not lose focus
-   * or an open dropdown) and the dispatch (it publishes once itself).
+   * or an open dropdown) and the dispatch (it publishes once itself) and marks
+   * the dialog dirty only when that publication is accepted.
    */
   EntryDialog.prototype._writeTableRowCommit = function ($row, cfg, row, prevEntry, $field, rowIndex, opts) {
     const tableName = $field && $field.length ? $field.data('field-name') : cfg.field ? cfg.field.name : null;
@@ -1978,7 +2001,9 @@ define([], function () {
     if ($field && $field.length && this._isTableGuarded(tableName)) {
       this._tableStagedRows[String(tableName)] = this._readTableRows($field);
     }
-    this._editorDirty = true;
+    // The OK path marks the dialog dirty here; an inline commit marks it only
+    // when its single publication is accepted.
+    if (!(opts && opts.markDirty === false)) this._editorDirty = true;
     // Per-column onChange for changed cells
     for (const col of cfg.columns) {
       if (typeof col.onChange !== 'function') continue;
@@ -2067,7 +2092,7 @@ define([], function () {
     const $ctrl = $el.is('input, select, textarea') ? $el : $cell.find('input, select, textarea').first();
     if ($ctrl.length) {
       if ($ctrl.attr('type') === 'checkbox') {
-        $ctrl.prop('checked', prevVal === true || prevVal === 1 || prevVal === '1' || prevVal === 'true');
+        $ctrl.prop('checked', prevVal === true || prevVal === 1 || prevVal === '1' || prevVal === 'true' || prevVal === 'T');
       } else if (this._isNumericType(col.type)) {
         $ctrl.val(prevVal != null && prevVal !== '' ? this._formatNumber(prevVal, col.type, col) : '');
       } else if (col.type === 'date' || col.type === 'datetime') {
@@ -2131,40 +2156,39 @@ define([], function () {
     if (String(prevEntry[dk]) === String(nextEntry[dk])) return;
     // Column validate first - a rejected edit reverts the cell and stays clean.
     if (!this._validateTableCellLive($el)) return;
-    // Then the whole-row gate, on a row that still holds a value.
-    const hasValue = this._tableRowHasValue(nextEntry, true);
-    if (hasValue && typeof cfg.field.validateRow === 'function') {
-      const rowCtx = this._buildCtx({ table: tableName, rowIndex: rowIndex, value: nextEntry });
-      let rowOk = true;
-      try {
-        rowOk = cfg.field.validateRow(nextEntry, rowCtx) !== false;
-      } catch (e) {
-        safeLog('error', `${MODULE_NAME}:validateRow`, (e && e.message) || e);
-        rowOk = true;
-      }
-      if (!rowOk) {
-        this._revertTableCell($row, $el, col, prevEntry[dk]);
-        return;
-      }
+    // Then the whole-row gate, on a row that still holds a value (the ordinary
+    // `selected` key only counts as metadata on a selection-effective table).
+    const hasValue = this._tableRowHasValue(nextEntry, mode.selectable);
+    if (hasValue && !this._runValidateRow(cfg.field, tableName, rowIndex, nextEntry)) {
+      this._revertTableCell($row, $el, col, prevEntry[dk]);
+      return;
     }
     $row.removeClass('nsd-field-invalid');
-    // Restore target for a rejected table-level validate: the rows exactly as
-    // they are right before this write (values and flags as a unit).
-    if (mode.selectable && $field.length) {
-      this._tableRollbackSnapshots[$field.data('field-name')] = this._readTableRows($field);
+    // One pre-edit snapshot for the whole publication (values and flags as a
+    // unit): neither a guarded setValue nor a callback write replaces it, so a
+    // rejected field validate restores the state from before this edit.
+    const snapshotKey = $field.length ? $field.attr('data-field-name') : null;
+    if (mode.selectable && snapshotKey != null) {
+      this._tableRollbackSnapshots[snapshotKey] = this._readTableRows($field);
     }
+    // A new gesture: the column callback's setValue chain must not inherit the
+    // previous gesture's visited fields (that would suppress a driver's onChange).
+    this._fieldChangeVisited = new Set();
     this._holdTableGuard(tableName);
     try {
       this._writeTableRowCommit($row, cfg, nextEntry, prevEntry, $field, rowIndex, {
         rerender: false,
         noDispatch: true,
+        markDirty: false,
       });
     } finally {
       this._releaseTableGuard(tableName);
       this._tableStagedRows[String(tableName)] = null;
     }
-    // The single publication of this edit, after the callback returned.
-    if ($field.length) this._dispatchTableFieldChange($field.data('field-name'));
+    // The single publication of this edit, after the callback returned. A rejected
+    // publish consumes the snapshot to roll back; either way it is done now.
+    if ($field.length) this._dispatchTableFieldChange(snapshotKey);
+    if (snapshotKey != null) delete this._tableRollbackSnapshots[snapshotKey];
   };
 
   /**
@@ -2587,16 +2611,20 @@ define([], function () {
         return this.getAttribute('data-field-name') === fieldName;
       });
     };
-    // A selection-effective table keeps its flags only in the committed rows, so
-    // a replacement with identical values but different (or absent) flags still
-    // repaints, and only the flagless rows reach the change pipeline.
+    // A table replacement is compared with the rows the DOM holds right now, so a
+    // reordering (even one that only moves a value-less row) or a flag change
+    // still repaints. While an inline commit holds its guard those rows are its
+    // staged rows - the published baseline is not touched until it finishes. Only
+    // the flagless rows reach the change pipeline.
     const mode = type === 'table' ? this._tableModes(field) : null;
     const isSelectable = !!(mode && mode.selectable);
     const $tableField = type === 'table' ? findByName($editor.find('.nsd-table-field')).first() : null;
     const published = isSelectable ? this._neutralTableRows(normalized) : normalized;
-    if (this._valuesEqual(this._editorValues[fieldName], published)) {
-      if (!isSelectable || this._tableFlagsEqual($tableField, normalized)) return this;
-    }
+    const staged = type === 'table' && this._isTableGuarded(fieldName) ? this._tableStagedRows[String(fieldName)] : null;
+    const committed = isSelectable
+      ? staged || this._readTableRows($tableField)
+      : staged || this._editorValues[fieldName];
+    if (this._valuesEqual(committed, normalized)) return this;
 
     if (type === 'select') {
       const $wrapper = findByName($editor.find('.nsd-tag-input-wrapper.nsd-single-select')).first();
@@ -2620,9 +2648,12 @@ define([], function () {
       if ($field.length) {
         const cols = Array.isArray(field.columns) ? field.columns : [];
         const rowsArr = Array.isArray(normalized) ? normalized : [];
-        // Snapshot the rows - values and flags - so a rejected field validate
-        // can restore both as a unit.
-        if (isSelectable) this._tableRollbackSnapshots[fieldName] = this._readTableRows($field);
+        // Snapshot the rows - values and flags - so a rejected field validate can
+        // restore both as a unit. An inline commit keeps ONE pre-edit snapshot for
+        // its whole publication, so a guarded write never overwrites it.
+        if (isSelectable && !this._isTableGuarded(fieldName)) {
+          this._tableRollbackSnapshots[String(fieldName)] = this._readTableRows($field);
+        }
         let rowsHtml = '';
         rowsArr.forEach(function (entry) {
           rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false);
@@ -2783,9 +2814,7 @@ define([], function () {
         return self.setValue(n, v, o);
       },
       getTableValue: function (table, col, idx) {
-        const arr = self._tableValueSource(table);
-        if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return null;
-        const row = arr[idx];
+        const row = self._tableRowAt(table, idx);
         return row ? row[col] : null;
       },
       setTableValue: function (table, col, val, idx) {
@@ -2831,10 +2860,40 @@ define([], function () {
     const mode = field && field.type === 'table' ? this._tableModes(field) : null;
     if (mode && mode.selectable) {
       const $field = this._findTableField(tableName);
-      if ($field.length && $field.find('.nsd-table-rows .nsd-table-row').length) return this._readTableRows($field);
+      if ($field.length) return this._readTableRows($field);
+      // Before the table's markup is mounted a first-render resolver sees the raw
+      // seed - flags and blank rows intact - exactly what it saw before selection
+      // existed. The published baseline stays flagless.
+      const seed = this._tableSeedRows[String(tableName)];
+      if (Array.isArray(seed)) return seed.slice();
     }
     const value = this.getValue(String(tableName));
     return Array.isArray(value) ? value : null;
+  };
+
+  /**
+   * One table row for a single-cell read, without parsing every row: the staged
+   * row of an in-flight inline commit, else the indexed committed row once the
+   * table is mounted, else the raw seed / working value.
+   */
+  EntryDialog.prototype._tableRowAt = function (tableName, idx) {
+    if (tableName == null || !(idx >= 0)) return null;
+    const staged = this._tableStagedRows[String(tableName)];
+    if (staged) return idx < staged.length ? staged[idx] : null;
+    const field = this._getLayoutField(String(tableName));
+    const mode = field && field.type === 'table' ? this._tableModes(field) : null;
+    if (mode && mode.selectable) {
+      const $field = this._findTableField(tableName);
+      if ($field.length) {
+        const $row = $field.find('.nsd-table-rows .nsd-table-row').eq(idx);
+        return $row.length ? this._readTableRowValue($row) : null;
+      }
+      const seed = this._tableSeedRows[String(tableName)];
+      return Array.isArray(seed) && idx < seed.length ? seed[idx] : null;
+    }
+    const value = this.getValue(String(tableName));
+    if (!Array.isArray(value) || idx >= value.length) return null;
+    return value[idx];
   };
 
   /**
