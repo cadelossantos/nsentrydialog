@@ -225,6 +225,9 @@ define([], function () {
     .nsd-table-field { border: 1px solid var(--border); border-radius: 4px; margin-top: 2px; overflow: visible; }
     .nsd-table-scroll { overflow-x: auto; overflow-y: auto; }
     .nsd-table-header { position: sticky; top: 0; z-index: 1; }
+    /* Stretch header cells to the full row height so every header band matches, even
+       when a column's label wraps to two lines and its neighbour's does not. */
+    .nsd-table-header .nsd-table-row { align-items: stretch; }
     .nsd-table-header .nsd-table-cell { background: var(--code-bg); border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700; color: var(--text-h); text-transform: uppercase; padding: 3px 12px; }
     .nsd-table-header .nsd-table-cell:first-child { border-radius: 3px 0 0 0; }
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
@@ -338,6 +341,10 @@ define([], function () {
     // held for, and the rows staged while it is held.
     this._tableGuard = null;
     this._tableStagedRows = Object.create(null);
+    // The uncommitted draft of a click-to-edit table's active row: per table, the
+    // row's DOM index, each column's current draft value and the values whose
+    // column onChange already ran live (see _liveColumnCellChange).
+    this._liveColumnDraft = Object.create(null);
     // True while an inline commit publishes: nested dispatches belong to that
     // gesture and must not start a new one.
     this._inlinePublication = false;
@@ -441,6 +448,22 @@ define([], function () {
       // Already editing this row: clicking a non-input cell must not re-render
       // it (rebuilding would reset uncommitted typed values).
       if ($row.hasClass('active')) return;
+      const $field = $row.closest('.nsd-table-field');
+      // The clicked row's committed value is the only identity it keeps once the
+      // commit below rebuilds the table: the row elements are replaced and their
+      // positions can move. Keys are sorted so an equivalent row matches whatever
+      // order the replacement built them in.
+      const rowKey = (entry) => {
+        const obj = entry || {};
+        return JSON.stringify(
+          Object.keys(obj)
+            .sort()
+            .map(function (k) {
+              return [k, obj[k]];
+            })
+        );
+      };
+      const targetKey = rowKey(self._readTableRowValue($row));
       // Switching lines: auto-commit the previous line's entered values (like
       // pressing OK); a fully-blank added row is removed instead
       const $active = self._$editor.find('.nsd-table-rows .nsd-table-row.active').first();
@@ -450,11 +473,23 @@ define([], function () {
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
           self._applyTableFilter($activeField);
+          self._clearLiveColumnDraft($activeField.data('field-name'));
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
       }
-      self._rerenderTableRow($row, true);
+      // The commit above can rebuild this table (a column callback that rewrites its
+      // own rows), which detaches the node clicked here: the row to edit is then the
+      // one still holding the clicked row's committed value. An ambiguous or missing
+      // match activates nothing rather than the wrong row.
+      let $target = $row;
+      if ($field.length && !self.$.contains(document, $row[0])) {
+        const $matches = $field.find('.nsd-table-rows .nsd-table-row').filter(function () {
+          return self.$.contains(document, this) && rowKey(self._readTableRowValue(self.$(this))) === targetKey;
+        });
+        $target = $matches.length === 1 ? $matches : self.$();
+      }
+      if ($target.length) self._rerenderTableRow($target, true);
     });
 
     this._$editor.on('click', '.nsd-table-row-ok', function (e) {
@@ -479,6 +514,8 @@ define([], function () {
       } else {
         self._rerenderTableRow($row, false);
       }
+      // The draft ends with the row: everything the callback wrote is discarded.
+      self._clearLiveColumnDraft($field.length ? $field.data('field-name') : null);
     });
 
     this._$editor.on('click', '.nsd-table-row-remove', function (e) {
@@ -488,6 +525,7 @@ define([], function () {
       self._editorDirty = true;
       self._$editor.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
       if ($field.length) self._applyTableFilter($field);
+      if ($field.length) self._clearLiveColumnDraft($field.data('field-name'));
       if ($field.length) self._dispatchTableFieldChange($field.data('field-name'));
     });
 
@@ -541,6 +579,7 @@ define([], function () {
         if (!read.anyValue) {
           $active.remove(); // blank added row: discard entirely
           self._applyTableFilter($activeField);
+          self._clearLiveColumnDraft($activeField.data('field-name'));
         } else if (self._commitTableRow($active) === 'invalid') {
           return; // stay on the invalid row so the user can fix or cancel
         }
@@ -676,7 +715,12 @@ define([], function () {
       // may have rejected or replaced the pick; only then is its display re-synced
       // from the committed value. An accepted pick, and every ordinary active-row
       // cell, keep the legacy display path above untouched.
-      if (self._isInlineCellControl($wrapper) && String($hidden.val()) !== String(val)) {
+      if (self._isInlineCellControl($wrapper)) {
+        if (String($hidden.val()) !== String(val)) self._syncSelectValue($wrapper, $hidden.val());
+      } else if ($wrapper.closest('.nsd-table-row').hasClass('active')) {
+        // An active-row pick runs the live column sequence inside the change above:
+        // it may have rejected the pick or a column callback may have replaced it,
+        // so the label is painted from the value that will commit.
         self._syncSelectValue($wrapper, $hidden.val());
       }
     });
@@ -790,11 +834,11 @@ define([], function () {
     });
 
     // Enter commits a live text / number / date cell where a browser does not fire
-    // `change` on Enter (the commit is idempotent: an unchanged value does
-    // nothing, and a native change that follows finds an equal value). A live
-    // textarea keeps its normal Enter (newline) and commits on blur / change. An
-    // Enter that confirms an IME composition is not a commit, and neither is one in
-    // a cell whose control still shows its rendered value (a column defaultValue
+    // `change` on Enter (the run is idempotent: an unchanged value does nothing,
+    // and a native change that follows finds an equal value). A live textarea
+    // keeps its normal Enter (newline) and commits on blur / change. An Enter that
+    // confirms an IME composition is not a commit, and neither is one in a cell
+    // whose control still shows its rendered value (a column defaultValue
     // included) - that would publish and dirty a dialog nobody edited.
     this._$editor.on('keydown', '.nsd-table-cell input, .nsd-table-cell textarea', function (e) {
       if (e.key !== 'Enter' && e.keyCode !== 13) return;
@@ -802,19 +846,25 @@ define([], function () {
       if (e.isComposing === true || (original && original.isComposing === true) || e.keyCode === 229) return;
       const $el = self.$(this);
       if ($el.is('textarea')) return;
-      if (!self._isInlineCellControl($el)) return;
-      if (!self._isInlineCellEdited($el)) return;
-      self._commitTableCellInline($el);
+      if (self._isInlineCellControl($el)) {
+        if (!self._isInlineCellEdited($el)) return;
+        self._commitTableCellInline($el);
+        return;
+      }
+      // A cell of an active click-to-edit row runs the live column sequence (the
+      // helper ignores every other row).
+      self._liveColumnCellChange($el);
     });
 
     // Live per-cell table validation: a column's validate runs the moment a cell
     // is edited (not just on OK). Invalid edits silently revert + flag the row.
     // A live cell of an inline table auto-commits instead (its own commit runs
-    // the same validation first); a cell of a default active row keeps the
-    // validate-only behavior and commits on OK.
+    // the same validation first); a cell of an active row also runs that column's
+    // onChange live, while the row itself stays uncommitted until OK.
     this._$editor.on('change', '.nsd-table-cell input, .nsd-table-cell select, .nsd-table-cell textarea', function () {
       const $el = self.$(this);
       if (self._isInlineCellControl($el)) self._commitTableCellInline($el);
+      else if ($el.closest('.nsd-table-row').hasClass('active')) self._liveColumnCellChange($el);
       else self._validateTableCellLive($el);
     });
   };
@@ -873,6 +923,7 @@ define([], function () {
     this._tableSeedRows = Object.create(null);
     this._tableGuard = null;
     this._tableStagedRows = Object.create(null);
+    this._liveColumnDraft = Object.create(null);
     this._inlinePublication = false;
     const seedFields = Array.isArray(formLayout.fields) ? formLayout.fields : [];
     seedFields.forEach(function (f) {
@@ -971,6 +1022,7 @@ define([], function () {
     this._editorValues = {};
     this._snapshotCache = null;
     this._fieldChangeVisited = null;
+    this._liveColumnDraft = Object.create(null);
   };
 
   /**
@@ -1982,6 +2034,19 @@ define([], function () {
     return entry;
   };
 
+  /**
+   * Convert one cell's raw value to the value a row read (and a callback) sees:
+   * numbers, dates and times are parsed, and empty means undefined for those
+   * types; every other type is taken as it is.
+   */
+  EntryDialog.prototype._parseCellValue = function (col, raw) {
+    const isEmpty = raw === '' || raw == null;
+    if (this._isNumericType(col.type)) return isEmpty ? undefined : this._parseNumber(raw, col.type, col);
+    if (col.type === 'date' || col.type === 'datetime') return isEmpty ? undefined : parseZoneDate(raw);
+    if (col.type === 'time') return isEmpty ? undefined : this._parseTime(raw, col);
+    return raw;
+  };
+
   /** Read the active row's input values into a row object (''/undefined = empty). */
   EntryDialog.prototype._readTableRowInputs = function ($row, columns) {
     const rowObj = {};
@@ -2001,13 +2066,7 @@ define([], function () {
       } else {
         cellVal = $cell.data('val');
       }
-      if (this._isNumericType(col.type)) {
-        cellVal = cellVal === '' || cellVal == null ? undefined : this._parseNumber(cellVal, col.type, col);
-      } else if (col.type === 'date' || col.type === 'datetime') {
-        cellVal = cellVal === '' || cellVal == null ? undefined : parseZoneDate(cellVal);
-      } else if (col.type === 'time') {
-        cellVal = cellVal === '' || cellVal == null ? undefined : this._parseTime(cellVal, col);
-      }
+      cellVal = this._parseCellValue(col, cellVal);
       rowObj[dk] = cellVal;
       if (cellVal !== undefined && cellVal !== '') anyValue = true;
     }
@@ -2130,29 +2189,70 @@ define([], function () {
             : null;
     $row.find('.nsd-table-row-value').val(JSON.stringify(row));
     if (!(opts && opts.rerender === false)) this._rerenderTableRow($row, false);
-    // While an inline commit holds its publication guard, the column callbacks
-    // read and write the staged rows, so each successive write sees the previous
-    // one.
+    // A click-to-edit commit publishes once, after its column callbacks return:
+    // the guard stages the rows just written, so inside the callbacks
+    // getTableValue/setTableValue address the committed row - a new row at its own
+    // index included - and no nested rebuild re-publishes. An inline commit
+    // already holds its own guard.
+    const mode = cfg.field ? this._tableModes(cfg.field) : null;
+    const isClickToEdit =
+      !!mode && !mode.inlineTable && !(this._activeFormLayout && this._activeFormLayout.view === true);
+    const holdsGuard = isClickToEdit && !this._isTableGuarded(tableName);
+    if (holdsGuard) this._holdTableGuard(tableName);
+    // While a guard is held, the column callbacks read and write the staged rows,
+    // so each successive write sees the previous one.
     if ($field && $field.length && this._isTableGuarded(tableName)) {
       this._tableStagedRows[String(tableName)] = this._readTableRows($field);
     }
     // The OK path marks the dialog dirty here; an inline commit marks it only
     // when its single publication is accepted.
     if (!(opts && opts.markDirty === false)) this._editorDirty = true;
-    // Per-column onChange for changed cells
-    for (const col of cfg.columns) {
-      if (typeof col.onChange !== 'function') continue;
-      const dk = this._colKey(col);
-      const prevVal = prevEntry ? prevEntry[dk] : undefined;
-      const newVal = row[dk];
-      if (String(prevVal) === String(newVal)) continue;
-      const colCtx = this._buildCtx({ table: tableName, column: col.name, rowIndex: rowIndex, value: newVal });
-      // extend ctx to have row-scoped helpers already via _buildCtx
-      try {
-        col.onChange(colCtx);
-      } catch (e) {
-        safeLog('error', `${MODULE_NAME}:onChange`, (e && e.message) || e);
+    const liveDraft = tableName == null ? null : this._liveColumnDraft[String(tableName)];
+    try {
+      // Per-column onChange for changed cells
+      for (const col of cfg.columns) {
+        if (typeof col.onChange !== 'function') continue;
+        const dk = this._colKey(col);
+        const prevVal = prevEntry ? prevEntry[dk] : undefined;
+        // An earlier callback may have rewritten this row: with the guard held its
+        // writes are staged, so the current value wins over the one read before the
+        // loop (and is what this callback receives as ctx.value). An equal value
+        // keeps the read one, so a date stays a Date rather than its serialized form;
+        // a differing one is parsed like a cell read, so its callback type still
+        // matches the column.
+        let newVal = row[dk];
+        if (holdsGuard) {
+          const stagedRow = this._tableRowAt(tableName, rowIndex);
+          if (stagedRow && !this._tableCellValuesEqual(col, newVal, stagedRow[dk])) {
+            newVal = this._parseCellValue(col, stagedRow[dk]);
+          }
+        }
+        if (String(prevVal) === String(newVal)) continue;
+        // A value this column's callback already ran with, live in this very row,
+        // is not fired again. A value that reached the row another way (a rowInit
+        // seed, another column's write) has no entry and still fires once here.
+        if (
+          liveDraft &&
+          liveDraft.rowIndex === rowIndex &&
+          dk in liveDraft.fired &&
+          this._tableCellValuesEqual(col, liveDraft.fired[dk], newVal)
+        )
+          continue;
+        const colCtx = this._buildCtx({ table: tableName, column: col.name, rowIndex: rowIndex, value: newVal });
+        // extend ctx to have row-scoped helpers already via _buildCtx
+        try {
+          col.onChange(colCtx);
+        } catch (e) {
+          safeLog('error', `${MODULE_NAME}:onChange`, (e && e.message) || e);
+        }
       }
+    } finally {
+      if (holdsGuard) {
+        this._releaseTableGuard(tableName);
+        this._tableStagedRows[String(tableName)] = null;
+      }
+      // The draft is committed (or dropped): its row is no longer uncommitted.
+      this._clearLiveColumnDraft(tableName);
     }
     // Generic table-field change dispatch (committed row value); the reload path
     // and the inline auto-commit dispatch once themselves afterwards.
@@ -2222,9 +2322,19 @@ define([], function () {
       ok = true;
     }
     if (ok) return true;
-    // Revert this cell to its committed value (from the hidden row JSON).
-    const prevEntry = this._readTableRowValue($row);
-    this._revertTableCell($row, $el, col, prevEntry ? prevEntry[dk] : undefined);
+    // Revert this cell and flag the row. An active row of a click-to-edit table
+    // goes back to the value it last accepted (a user edit or a live callback
+    // write), so the recalculated cells and the reverted one still agree; every
+    // other cell - an inline cell included - reverts to its committed row value.
+    const liveDraft = this._liveDraftRecord(tableName, rowIndex);
+    let revertVal;
+    if (liveDraft && dk in liveDraft.draft) {
+      revertVal = liveDraft.draft[dk];
+    } else {
+      const prevEntry = this._readTableRowValue($row);
+      revertVal = prevEntry ? prevEntry[dk] : undefined;
+    }
+    this._revertTableCell($row, $el, col, revertVal);
     return false;
   };
 
@@ -2335,7 +2445,9 @@ define([], function () {
    * rendered with, or `checked` for a checkbox), never the stored data: a control
    * displays a formatted form (a datetime drops seconds, a number is grouped), so
    * only that baseline tells whether the user edited it. A column `defaultValue`
-   * resolver is therefore never re-evaluated here.
+   * resolver is therefore never re-evaluated here. The inline commit uses it to
+   * skip an unedited cell, and the live column sequence uses it to tell an edit
+   * from a control that still shows its seed.
    */
   EntryDialog.prototype._isInlineCellEdited = function ($el) {
     if (!$el || !$el.length) return false;
@@ -2366,6 +2478,169 @@ define([], function () {
     if (!$ctrl.length) return;
     if (($ctrl.attr('type') || '') === 'checkbox') $ctrl.data('nsdCellBaseline', $ctrl.prop('checked') === true);
     else $ctrl.data('nsdCellBaseline', String($ctrl.val() == null ? '' : $ctrl.val()));
+  };
+
+  /**
+   * The uncommitted draft record of a click-to-edit table's active row, when it
+   * belongs to that row: `{ rowIndex, draft, fired }`.
+   *   draft: a column key's current draft value, always in the form the cell reads
+   *          back - an accepted user edit, or what a live callback wrote. It is
+   *          the baseline the no-change check and a rejected edit's revert use.
+   *   fired: a column key's value whose onChange was invoked live, so the commit
+   *          does not invoke it again for that value.
+   * The record lives on the dialog, not on the row element: a commit replaces the
+   * row before its callback loop runs.
+   */
+  EntryDialog.prototype._liveDraftRecord = function (tableName, rowIndex) {
+    if (tableName == null) return null;
+    const record = this._liveColumnDraft[String(tableName)];
+    return record && record.rowIndex === rowIndex ? record : null;
+  };
+
+  /** The draft record of a table row, created when that row has none yet. */
+  EntryDialog.prototype._openLiveDraft = function (tableName, rowIndex) {
+    let record = this._liveDraftRecord(tableName, rowIndex);
+    if (!record) {
+      record = { rowIndex: rowIndex, draft: Object.create(null), fired: Object.create(null) };
+      this._liveColumnDraft[String(tableName)] = record;
+    }
+    return record;
+  };
+
+  /** Drop a table's draft record: its row is no longer being edited. */
+  EntryDialog.prototype._clearLiveColumnDraft = function (tableName) {
+    if (tableName == null) return;
+    delete this._liveColumnDraft[String(tableName)];
+  };
+
+  /**
+   * Run a column's onChange live, for a cell edit (change / Enter) in the active
+   * row of a click-to-edit table. Order: no-change check against the row's draft
+   * value -> column `validate` (a rejected edit reverts the cell and returns) ->
+   * record the accepted value -> that column's onChange. Nothing is published: no
+   * table-field onChange, no setValue, no row write, no re-render. The row stays
+   * active and uncommitted until OK, a row switch, `+ Add row` or Save, and the
+   * edit itself already marks the dialog dirty through the generic handler.
+   */
+  EntryDialog.prototype._liveColumnCellChange = function ($el) {
+    if (!$el || !$el.length) return;
+    const $row = $el.closest('.nsd-table-row');
+    // The active row of a click-to-edit table is the whole scope: the routing
+    // handlers send an inline cell to its own per-cell commit first, and every
+    // other row is a read-only render.
+    if (!$row.length || !$row.hasClass('active')) return;
+    const cfg = this._getTableConfig($row);
+    if (!cfg || !cfg.field) return;
+    const dk = $el.attr('data-col-key');
+    const col = (cfg.columns || []).find((c) => this._colKey(c) === dk);
+    if (!col) return;
+    const $field = $row.closest('.nsd-table-field');
+    if (!$field.length) return;
+    const tableName = $field.data('field-name');
+    const rowIndex = $field.find('.nsd-table-rows .nsd-table-row').index($row);
+    // The value the cell now holds against the baseline it is compared with. When
+    // this row already accepted a value for the column (an edit or a live write)
+    // that value is the baseline. Until then the cell must first differ from what
+    // it was RENDERED with: a control still showing its render (a rowInit seed, a
+    // committed value or a column defaultValue) was not edited, so Enter in it
+    // fires nothing and leaves the OK-time callback alone.
+    const value = this._readTableRowInputs($row, [col]).row[dk];
+    const record = this._liveDraftRecord(tableName, rowIndex);
+    let baseline;
+    if (record && dk in record.draft) {
+      baseline = record.draft[dk];
+    } else {
+      // A single-select cell only fires `change` from an option pick, which is
+      // always an edit (its hidden input keeps no rendered baseline of its own);
+      // every other control must differ from what it was RENDERED with first.
+      if (!$el.hasClass('nsd-select-value') && !this._isInlineCellEdited($el)) return;
+      baseline = this._readTableRowValue($row)[dk];
+    }
+    if (this._tableCellValuesEqual(col, baseline, value)) return;
+    // Column validate next, on the unchanged legacy path: a rejected edit reverts
+    // the cell and never reaches the callback, so nothing is recorded for it.
+    if (!this._validateTableCellLive($el)) return;
+    // The accepted value is recorded for every column (the baseline above and a
+    // rejected edit's revert use it); only a column that has an onChange advances
+    // its fired value and runs a callback.
+    const next = this._openLiveDraft(tableName, rowIndex);
+    next.draft[dk] = value;
+    if (typeof col.onChange !== 'function') return;
+    // Recorded before the callback runs: a throwing callback is logged and still
+    // counts as fired, so the commit never invokes it again.
+    next.fired[dk] = value;
+    const ctx = this._buildCtx({ table: tableName, column: col.name, rowIndex: rowIndex, value: value });
+    // Inside this callback only, a call that names the active row reads and writes
+    // that row's on-screen cells. Any other table, and any other row index, keeps
+    // the published-row behavior; getValue('<table>') still returns those rows.
+    const getTableValue = ctx.getTableValue;
+    const setTableValue = ctx.setTableValue;
+    ctx.getTableValue = (table, key, idx) => {
+      if (String(table) !== String(tableName) || idx !== rowIndex) return getTableValue(table, key, idx);
+      const liveCol = (cfg.columns || []).find((c) => this._colKey(c) === key);
+      if (!liveCol) return null;
+      // A column the row does not render (hidden) has no on-screen value.
+      const liveDk = this._colKey(liveCol);
+      if (!$row.find(`[data-col-key="${liveDk}"]`).length) return null;
+      return this._readTableRowInputs($row, [liveCol]).row[liveDk];
+    };
+    ctx.setTableValue = (table, key, val, idx) => {
+      if (String(table) !== String(tableName) || idx !== rowIndex) return setTableValue(table, key, val, idx);
+      const liveCol = (cfg.columns || []).find((c) => this._colKey(c) === key);
+      if (liveCol) this._writeLiveCell($row, liveCol, val);
+      return this;
+    };
+    try {
+      col.onChange(ctx);
+    } catch (e) {
+      safeLog('error', `${MODULE_NAME}:onChange`, (e && e.message) || e);
+    }
+  };
+
+  /**
+   * Write one cell of the active row in place - a value a live column callback
+   * passed to ctx.setTableValue. A readonly (static) cell is rebuilt from the
+   * markup a render produces, so its data-val and its displayed text both carry
+   * the value; an editable control keeps its element, its focus and its
+   * editability and only gets its rendered display value. Nothing is written to
+   * the published rows, the row JSON or any other row. The draft record takes
+   * what the cell now reads back (a currency write of 1.234 displays 1.23 and is
+   * recorded as 1.23), and never `fired` - this column's callback has not run for
+   * it.
+   */
+  EntryDialog.prototype._writeLiveCell = function ($row, col, value) {
+    const dk = this._colKey(col);
+    const $field = $row.closest('.nsd-table-field');
+    const tableName = $field.length ? $field.data('field-name') : null;
+    const rowIndex = $field.length ? $field.find('.nsd-table-rows .nsd-table-row').index($row) : -1;
+    const $cell = $row.find(`[data-col-key="${dk}"]`).first();
+    if (!$cell.length) return;
+    // A checkbox value is normalized to a boolean first: the static renderer paints
+    // 1 / 'T' / 'true' as checked, but the read-back (and so the commit) only reads
+    // 'true', so a raw 1 would display Yes and carry false.
+    if (col.type === 'checkbox') {
+      value = value === true || value === 1 || value === '1' || value === 'true' || value === 'T';
+    }
+    if ($cell.hasClass('nsd-table-static')) {
+      $cell.replaceWith(this._buildTableCellHtml(col, value, true, rowIndex, tableName));
+    } else if ($cell.hasClass('nsd-tag-input-wrapper')) {
+      this._syncSelectValue($cell, value);
+    } else if ($cell.is('input[type="checkbox"]')) {
+      $cell.prop('checked', value === true);
+    } else {
+      let display = value == null ? '' : String(value);
+      if (this._isNumericType(col.type)) {
+        display = this._formatNumber(value, col.type, col);
+      } else if (col.type === 'time') {
+        display = this._formatTime(value, col);
+      } else if (col.type === 'date' || col.type === 'datetime') {
+        const date = value == null || value === '' ? null : parseZoneDate(value);
+        const valid = date && !isNaN(date.getTime()) ? date : null;
+        display = valid ? (col.type === 'datetime' ? this._toDatetimeLocal(valid) : toLocalDateStr(valid)) : '';
+      }
+      $cell.val(display);
+    }
+    this._openLiveDraft(tableName, rowIndex).draft[dk] = this._readTableRowInputs($row, [col]).row[dk];
   };
 
   /**
@@ -2927,6 +3202,9 @@ define([], function () {
           rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         }, this);
         $field.find('.nsd-table-rows').html(rowsHtml);
+        // The rebuild drops the row that was being edited, so its draft record must
+        // not outlive it - a stale index would mislead the next active row.
+        this._clearLiveColumnDraft(fieldName);
         $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
         this._applyTableFilter($field);
       }
@@ -3052,6 +3330,8 @@ define([], function () {
       rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
     });
     $field.find('.nsd-table-rows').html(rowsHtml);
+    // The rebuild drops the row that was being edited (its draft record with it).
+    this._clearLiveColumnDraft(field.name);
     $field.find('.nsd-field-invalid').removeClass('nsd-field-invalid');
     this._applyTableFilter($field);
     // Single dispatch for the whole reload so dependents/summary/onChange see
@@ -3396,6 +3676,8 @@ define([], function () {
           rowsHtml += self._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
         });
         $field.find('.nsd-table-rows').html(rowsHtml);
+        // The rebuild drops the row that was being edited (its draft record with it).
+        self._clearLiveColumnDraft(fieldName);
         if (
           rowsArr.length === 0 &&
           (field.readonly === true ||
