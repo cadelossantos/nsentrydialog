@@ -122,9 +122,12 @@ or a **`(ctx) => value`** resolver.
 > written for OK-time use now runs it before OK. The row stays uncommitted - OK
 > commits it, Cancel discards it - so a callback with side effects on **other**
 > fields runs earlier than it used to and Cancel does not undo those. Read
-> **Live column `onChange`** below before relying on it. Read-only tables,
-> inline-column tables, `selectable` / `search` tables and `view: true` dialogs
-> are untouched.
+> **Live column `onChange`** below before relying on it. Nothing else changes:
+> read-only tables and inline-column tables keep their per-cell commit, the
+> `selectable` and `search` **features** behave exactly as before, and a
+> `view: true` dialog stays static. An editable table that also declares
+> `search: true` is not exempt - it gets the live callback like any other; only
+> its search box keeps filtering exactly as described under **Search** below.
 
 Three opt-in capabilities for `type: 'table'` fields. Every rule reads **literal
 descriptor values only** - a resolver (`selectable: (ctx) => true`,
