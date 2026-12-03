@@ -84,7 +84,7 @@ or a **`(ctx) => value`** resolver.
 | `readonly` | `boolean \| (ctx) => boolean` | static `true` => static text; ctx `true` => dimmed. On a table, a **literal** `true` makes the table read-only, and any column declaring the **literal** `readonly: false` renders its cells as live controls that auto-commit (see `### Table options`); a resolver `readonly` and a `view` layout are unchanged. |
 | `required` | `boolean \| (ctx) => boolean` | resolved at runtime (for a non-table field it respects `visible` / `readonly`); static `true` => label `*`; gates save. A hidden non-table field never gates save, while a top-level table and its **columns** are still gated - a column's `required` applies whether or not the column is visible, see `### Table options`. |
 | `validate` | `(value, ctx) => boolean` | Acceptance gate; `false` => revert, no `onChange`. |
-| `onChange` | `(ctx) => void` | Effect after accepted change; can call `setValue` / `reloadOptions`. |
+| `onChange` | `(ctx) => void` | Effect after accepted change; can call `setValue` / `reloadOptions`. A **table column**'s `onChange` also runs **live** in the active click-to-edit row, before OK, and is not run again for that value at OK - always on, no prop (see **Live column `onChange`**). |
 | `checkboxLabel` | `string` | `checkbox` display text beside the box. |
 | `max` | `number` | `checkbox-group` max selectable boxes (over-selection snaps back). |
 | `summary` | `string \| (ctx) => string \| [{text, textcolor?, hint?:{color?,textcolor?}}]` | Warning lines (`⚠` first line, all lines in a styled hover tooltip). |
@@ -112,6 +112,19 @@ or a **`(ctx) => value`** resolver.
 > `4:30 pm`); `YY` and `mm` are zero-padded; `MMM` is the localized short month.
 
 ### Table options (`selectable`, inline columns, `search`)
+
+> **Behavior change - a click-to-edit table's column `onChange` now runs live.**
+> On every table that renders click-to-edit rows, a column `onChange` runs the
+> moment a cell of the **active** row is edited (the cell's `change`, or Enter in
+> a text / number / date cell) instead of waiting for OK, and it is **not** run
+> again at OK for the same value. This is always on: there is **no prop** to
+> enable or disable it, so a table that already declares a column `onChange`
+> written for OK-time use now runs it before OK. The row stays uncommitted - OK
+> commits it, Cancel discards it - so a callback with side effects on **other**
+> fields runs earlier than it used to and Cancel does not undo those. Read
+> **Live column `onChange`** below before relying on it. Read-only tables,
+> inline-column tables, `selectable` / `search` tables and `view: true` dialogs
+> are untouched.
 
 Three opt-in capabilities for `type: 'table'` fields. Every rule reads **literal
 descriptor values only** - a resolver (`selectable: (ctx) => true`,
@@ -198,8 +211,9 @@ as that instant and the second one is a no-op - neither that column's `validate`
 nor its `onChange` runs twice. A live `datetime` cell also renders a stored
 instant in local time, so a rebuild shows the same moment it showed before. A live
 `textarea` keeps its normal Enter (newline) and commits on its `change`, i.e. on
-blur. Cells of a default interactive table are unaffected. The row is not
-re-rendered by the commit, so focus and an open dropdown survive.
+blur. Cells of a default interactive table do not auto-commit: they run that
+column's `onChange` live and commit on OK (see **Live column `onChange`**). The
+row is not re-rendered by the commit, so focus and an open dropdown survive.
 
 Order of an inline commit and its single publication:
 
@@ -221,12 +235,12 @@ Two different rejections, at two different points of that order:
   **before any callback**: the edited cell silently reverts to its previous
   value, the row is flagged, no column `onChange` runs, nothing is published and
   the dialog stays clean. A **live** single-select cell re-syncs its label from
-  the committed value, so a rejected or replaced pick shows the previous option
-  again; a single-select cell of an ordinary click-to-edit row keeps the legacy
-  display path (the picked label stays painted). An inline column's `validate`
-  always runs on the control the user edited - even when that column's `visible`
-  resolver would hide the column for the proposed value, so a value can never hide
-  itself from its own validator.
+  the value that will commit, so a rejected or replaced pick shows the right
+  option again - an inline cell from its committed value, a click-to-edit
+  active-row cell from its draft (see **Live column `onChange`**). An inline
+  column's `validate` always runs on the control the user edited - even when that
+  column's `visible` resolver would hide the column for the proposed value, so a
+  value can never hide itself from its own validator.
 - A **table-field** `validate` rejection (step 5, i.e. after the column callback
   already ran) rolls the whole table back to the rows as they were just before
   the edit - values, `selected` flags, blank rows, row count and order - so the
@@ -271,6 +285,65 @@ Selection).
 dialog dirty, so closing it prompts to discard; typing in the table search box,
 filtering a live select cell's own choice list, and a rejected inline edit do not.
 
+**Live column `onChange` (click-to-edit rows).** This one needs no opt-in: on
+every table that renders click-to-edit rows (not literally `readonly: true`, not
+a `view: true` layout), a column `onChange` runs while its row is still **active
+and uncommitted**.
+
+- **When it fires.** The moment a cell of the active row is edited and its event
+  arrives - the cell's `change` (blur, single-select pick, checkbox click) or
+  Enter in a text / number / date cell; a `textarea` keeps its Enter as a newline
+  and fires on blur - after that column's `validate` accepted the value. An
+  emptied cell is a change and fires too. Nothing fires for an untouched cell, for
+  a value equal to the one the row already holds, for the blur that follows an
+  Enter, or for an Enter that confirms an IME composition: one edit is one run.
+- **The row stays uncommitted.** A live run publishes nothing: no table value
+  write, no table-field `onChange`, no field validation, no row write and no
+  re-render. The edit itself already marks the dialog dirty, so closing discards
+  it and prompts as usual. The edited control keeps its focus, and the row stays
+  editable with any open dropdown intact.
+- **OK and Cancel.** OK commits the row, every value the callback wrote into it
+  included, and then fires the table field's `onChange` exactly once, as before.
+  Cancel on that row discards the draft: the values the user typed **and**
+  everything the callback wrote into that row are gone. A write the callback makes
+  to **another field** (`ctx.setValue`, `ctx.reloadOptions`) is not part of that
+  row and is **not** rolled back by Cancel - it stands, like any other field the
+  user has already changed.
+- **No double firing.** Each column remembers the value its `onChange` last ran
+  with live, so OK does not run that column again for that value - a value
+  computed live is not recomputed. That holds for a callback that threw: the error
+  is logged once and the run still counts. A value that reached the row another
+  way (a `rowInit` seed, another column's write) has no such record, so its
+  `onChange` still runs once at OK, exactly as before.
+- **A rejected edit** (that column's `validate` returned `false`) reverts the cell
+  to the row's last **accepted** draft value - its last accepted user edit, or
+  what a callback wrote into that cell - not to the committed value, so the cells
+  it had recalculated and the reverted one still agree. With no accepted edit yet
+  it reverts to the committed value, as always. A rejected edit runs no callback.
+  A single-select cell's label is painted from the value that will commit, so a
+  rejected or callback-replaced pick shows the right option.
+- **What `ctx` reads and writes.** Inside this one callback,
+  `ctx.getTableValue(table, col, ctx.rowIndex)` reads the active row's **current,
+  uncommitted** cells (the value just typed included) and
+  `ctx.setTableValue(table, col, value, ctx.rowIndex)` writes one of them in place:
+  a read-only column's static text plus the `data-val` Save reads, an editable
+  column's control (still editable, focus kept), a select cell's shown label. A row
+  added with `+ Add row` and not committed yet works the same way - its
+  `ctx.rowIndex` is its row position. `ctx.getValue('<table>')` still returns the
+  **published** rows, and any other table or row index keeps the ordinary
+  committed-row behavior; a hidden column or an unknown column key is a no-op.
+- **Row switch, `+ Add row`, Save.** These are the exceptions to "uncommitted
+  until OK", and they are unchanged: clicking another row or `+ Add row` commits
+  the draft (a blank added row is removed instead, and an invalid draft blocks the
+  switch), while a commit button pre-writes the draft into the row before its
+  checks and leaves the row active - so a Save blocked by a later check leaves the
+  draft in the row, and a row Cancel after it restores the draft instead of
+  discarding it. A successful Save returns the draft.
+- **Do not rewrite the table from its own callback.** `ctx.setTableValue` is the
+  supported write. An explicit `ctx.setValue('<table>', rows)` inside the callback
+  rebuilds the rows and therefore discards the active row's uncommitted edits -
+  use `getTableValue` / `setTableValue` for the row being edited.
+
 ### `ctx`
 
 ```js
@@ -293,6 +366,14 @@ reload and a rollback, while a `selectable`-only table gets it on the first rend
 and on a `setValue` replacement - a reload or a rollback of that table renders
 without it. A table that opts into nothing behaves as it always did: the index on
 the first render, none on a rebuild.
+
+In a click-to-edit table's live column `onChange` (see **Live column
+`onChange`**), `ctx.table`, `ctx.column`, `ctx.rowIndex` and `ctx.value` describe
+the active row and the cell just edited, and a `getTableValue` / `setTableValue`
+call that names that table and that `rowIndex` reads and writes that row's
+uncommitted cells - a row added but not committed included. `ctx.getValue` for the
+same table still returns its published rows. Every other call site keeps the
+committed-row behavior described above.
 
 ### `type` → returned value
 
@@ -429,6 +510,11 @@ style.
   accepted inline edit publishes that table's `onChange` exactly once, after the
   column callback returned. Typing in the table search box and a rejected inline
   edit mark nothing.
+- A click-to-edit table's column `onChange` runs **live**, when a cell of the
+  active row is edited, and not again at OK for the same value - always on, no
+  prop. The row still commits on OK; Cancel discards the row, its typed values and
+  everything the callback wrote into it, but not writes it made to other fields.
+  See **Live column `onChange`**.
 - Fields with `visible: false` render **hidden** and are revealed when `visible`
   turns true (e.g. by toggling a driver field).
 - Every non-commit close - a button with no `result`, the title-bar **X**,

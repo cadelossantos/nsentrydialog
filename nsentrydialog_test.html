@@ -41,6 +41,7 @@
     <button id="searchBtn" class="secondary">Open (Search on editable table)</button>
     <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
     <button id="bothBtn" class="secondary">Open (Selectable + inline fields)</button>
+    <button id="liveChangeBtn" class="secondary">Open (Live column onChange)</button>
   </div>
   <div class="status" id="status">(not opened yet)</div>
 
@@ -946,6 +947,94 @@
 	      openDemo(layout, data);
       }
 
+      // ---- Demo: live column onChange in a click-to-edit row (the swap-row case) ----
+      // The user's case, with no prop of any kind: cutA / cutB / unitPrice each
+      // declare the SAME onChange (`calculateSwapRow`), which reads the row's
+      // current cells, recomputes the readonly qty / amount and fills the editable
+      // note in the ACTIVE row - before OK. The row itself stays uncommitted.
+      //
+      // Manual steps:
+      // 1. Click "Open (Live column onChange)": cutA, cutB, unitPrice and note are
+      //    editable controls; qty and amount are static text.
+      // 2. Click the first row (it activates), type 3 in Cut A and leave the cell:
+      //    qty 6, amount 9.00 and note "6 x 1.5" appear at once, the runs counter
+      //    shows 1 and the status panel logs that one run. The table's own onChange
+      //    count stays 0 - nothing is published live.
+      // 3. Click OK: no second run for Cut A (the counter stays 1), the table's
+      //    onChange count becomes 1, and the saved row keeps the computed values.
+      //    One [note onChange] line is expected - note has its own onChange and its
+      //    value changed.
+      // 4. Re-open, edit a row, then Cancel on that row: qty / amount / note go back
+      //    to their committed values. Edit again and click another row: the edit is
+      //    committed by the switch. "+ Add row" computes live on the new row, and
+      //    Cancel on it removes the row.
+      // 5. Type BAD in note: that edit is rejected, the cell returns to the value
+      //    the callback wrote, and no [note onChange] line is logged.
+      function openLiveChange() {
+	      let swapRuns = 0;
+	      let tableTicks = 0;
+	      // The same function for all three columns: what the consumer does.
+	      const calculateSwapRow = (ctx) => {
+		      const chain = {
+			      cutA: ctx.getTableValue('lines', 'cutA', ctx.rowIndex),
+			      cutB: ctx.getTableValue('lines', 'cutB', ctx.rowIndex),
+			      unitPrice: ctx.getTableValue('lines', 'unitPrice', ctx.rowIndex)
+		      };
+		      chain[ctx.column] = ctx.value;
+		      const qty = (Number(chain.cutA) || 0) * (Number(chain.cutB) || 0);
+		      const amount = qty * (Number(chain.unitPrice) || 0);
+		      const note = qty + ' x ' + chain.unitPrice;
+		      swapRuns += 1;
+		      ctx.setValue('swapRuns', String(swapRuns));
+		      logLine('[calculateSwapRow] run ' + swapRuns, {
+			      column: ctx.column, value: ctx.value, rowIndex: ctx.rowIndex, qty, amount, note
+		      });
+		      ctx.setTableValue('lines', 'qty', qty, ctx.rowIndex);
+		      ctx.setTableValue('lines', 'amount', amount, ctx.rowIndex);
+		      ctx.setTableValue('lines', 'note', note, ctx.rowIndex);
+	      };
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Live column onChange (swap row)',
+		      fields: [
+			      { name: 'swapRuns', label: 'calculateSwapRow runs (live + OK)', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'tableTicks', label: 'Table onChange count (published at OK only)', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'lines', label: 'Lines (click-to-edit; the swap runs in the active row)', type: 'table', colspan: 3, break: true, allowAdd: true,
+				      columns: [
+					      { name: 'cutA', label: 'Cut A (required)', type: 'decimal', width: 110, required: true, onChange: calculateSwapRow },
+					      { name: 'cutB', label: 'Cut B (required)', type: 'decimal', width: 110, required: true, onChange: calculateSwapRow },
+					      { name: 'unitPrice', label: 'Unit Price', type: 'currency', decimalPlaces: 2, width: 110, onChange: calculateSwapRow },
+					      { name: 'qty', label: 'Qty (readonly)', type: 'integer', width: 100, readonly: true },
+					      { name: 'amount', label: 'Amount (readonly)', type: 'currency', decimalPlaces: 2, width: 120, readonly: true },
+					      { name: 'note', label: 'Note (filled by the callback; BAD is rejected)', type: 'text', width: 240,
+						      validate: (value) => value !== 'BAD',
+						      onChange: (ctx) => logLine('[note onChange] row ' + ctx.rowIndex, { value: ctx.value }) }
+				      ],
+				      onChange: (ctx) => {
+					      tableTicks += 1;
+					      ctx.setValue('tableTicks', String(tableTicks));
+				      } }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      // Seed rows are built the way calculateSwapRow computes them.
+	      const swapRow = (cutA, cutB, unitPrice) => {
+		      const qty = cutA * cutB;
+		      return { cutA, cutB, unitPrice, qty, amount: qty * unitPrice, note: qty + ' x ' + unitPrice };
+	      };
+	      const data = {
+		      swapRuns: '0',
+		      tableTicks: '0',
+		      lines: [ swapRow(10, 2, 1.5), swapRow(4, 5, 2.25) ]
+	      };
+	      openDemo(layout, data);
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
@@ -954,6 +1043,7 @@
       document.getElementById('searchBtn').addEventListener('click', function () { openSearch(); });
       document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
       document.getElementById('bothBtn').addEventListener('click', function () { openBoth(); });
+      document.getElementById('liveChangeBtn').addEventListener('click', function () { openLiveChange(); });
     });
   </script>
 </body>
