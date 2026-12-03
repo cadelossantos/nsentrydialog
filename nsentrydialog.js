@@ -225,6 +225,9 @@ define([], function () {
     .nsd-table-field { border: 1px solid var(--border); border-radius: 4px; margin-top: 2px; overflow: visible; }
     .nsd-table-scroll { overflow-x: auto; overflow-y: auto; }
     .nsd-table-header { position: sticky; top: 0; z-index: 1; }
+    /* Stretch header cells to the full row height so every header band matches, even
+       when a column's label wraps to two lines and its neighbour's does not. */
+    .nsd-table-header .nsd-table-row { align-items: stretch; }
     .nsd-table-header .nsd-table-cell { background: var(--code-bg); border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700; color: var(--text-h); text-transform: uppercase; padding: 3px 12px; }
     .nsd-table-header .nsd-table-cell:first-child { border-radius: 3px 0 0 0; }
     .nsd-table-header .nsd-table-cell:last-child { border-radius: 0 3px 0 0; }
