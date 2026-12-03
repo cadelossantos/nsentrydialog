@@ -446,7 +446,21 @@ define([], function () {
       // it (rebuilding would reset uncommitted typed values).
       if ($row.hasClass('active')) return;
       const $field = $row.closest('.nsd-table-field');
-      const targetIndex = $field.length ? $field.find('.nsd-table-rows .nsd-table-row').index($row) : -1;
+      // The clicked row's committed value is the only identity it keeps once the
+      // commit below rebuilds the table: the row elements are replaced and their
+      // positions can move. Keys are sorted so an equivalent row matches whatever
+      // order the replacement built them in.
+      const rowKey = (entry) => {
+        const obj = entry || {};
+        return JSON.stringify(
+          Object.keys(obj)
+            .sort()
+            .map(function (k) {
+              return [k, obj[k]];
+            })
+        );
+      };
+      const targetKey = rowKey(self._readTableRowValue($row));
       // Switching lines: auto-commit the previous line's entered values (like
       // pressing OK); a fully-blank added row is removed instead
       const $active = self._$editor.find('.nsd-table-rows .nsd-table-row.active').first();
@@ -461,13 +475,17 @@ define([], function () {
           return; // stay on the invalid row so the user can fix or cancel
         }
       }
-      // The commit above can rebuild this table (a column callback that rewrites
-      // its own rows), which detaches the node clicked here: only then is the row to
-      // edit looked up again in the current DOM, by the index it had.
-      const $target =
-        $field.length && targetIndex >= 0 && !self.$.contains(document, $row[0])
-          ? $field.find('.nsd-table-rows .nsd-table-row').eq(targetIndex)
-          : $row;
+      // The commit above can rebuild this table (a column callback that rewrites its
+      // own rows), which detaches the node clicked here: the row to edit is then the
+      // one still holding the clicked row's committed value. An ambiguous or missing
+      // match activates nothing rather than the wrong row.
+      let $target = $row;
+      if ($field.length && !self.$.contains(document, $row[0])) {
+        const $matches = $field.find('.nsd-table-rows .nsd-table-row').filter(function () {
+          return self.$.contains(document, this) && rowKey(self._readTableRowValue(self.$(this))) === targetKey;
+        });
+        $target = $matches.length === 1 ? $matches : self.$();
+      }
       if ($target.length) self._rerenderTableRow($target, true);
     });
 
@@ -2013,6 +2031,19 @@ define([], function () {
     return entry;
   };
 
+  /**
+   * Convert one cell's raw value to the value a row read (and a callback) sees:
+   * numbers, dates and times are parsed, and empty means undefined for those
+   * types; every other type is taken as it is.
+   */
+  EntryDialog.prototype._parseCellValue = function (col, raw) {
+    const isEmpty = raw === '' || raw == null;
+    if (this._isNumericType(col.type)) return isEmpty ? undefined : this._parseNumber(raw, col.type, col);
+    if (col.type === 'date' || col.type === 'datetime') return isEmpty ? undefined : parseZoneDate(raw);
+    if (col.type === 'time') return isEmpty ? undefined : this._parseTime(raw, col);
+    return raw;
+  };
+
   /** Read the active row's input values into a row object (''/undefined = empty). */
   EntryDialog.prototype._readTableRowInputs = function ($row, columns) {
     const rowObj = {};
@@ -2032,13 +2063,7 @@ define([], function () {
       } else {
         cellVal = $cell.data('val');
       }
-      if (this._isNumericType(col.type)) {
-        cellVal = cellVal === '' || cellVal == null ? undefined : this._parseNumber(cellVal, col.type, col);
-      } else if (col.type === 'date' || col.type === 'datetime') {
-        cellVal = cellVal === '' || cellVal == null ? undefined : parseZoneDate(cellVal);
-      } else if (col.type === 'time') {
-        cellVal = cellVal === '' || cellVal == null ? undefined : this._parseTime(cellVal, col);
-      }
+      cellVal = this._parseCellValue(col, cellVal);
       rowObj[dk] = cellVal;
       if (cellVal !== undefined && cellVal !== '') anyValue = true;
     }
@@ -2189,11 +2214,15 @@ define([], function () {
         // An earlier callback may have rewritten this row: with the guard held its
         // writes are staged, so the current value wins over the one read before the
         // loop (and is what this callback receives as ctx.value). An equal value
-        // keeps the read one, so a date stays a Date rather than its serialized form.
+        // keeps the read one, so a date stays a Date rather than its serialized form;
+        // a differing one is parsed like a cell read, so its callback type still
+        // matches the column.
         let newVal = row[dk];
         if (holdsGuard) {
           const stagedRow = this._tableRowAt(tableName, rowIndex);
-          if (stagedRow && !this._tableCellValuesEqual(col, newVal, stagedRow[dk])) newVal = stagedRow[dk];
+          if (stagedRow && !this._tableCellValuesEqual(col, newVal, stagedRow[dk])) {
+            newVal = this._parseCellValue(col, stagedRow[dk]);
+          }
         }
         if (String(prevVal) === String(newVal)) continue;
         // A value this column's callback already ran with, live in this very row,
