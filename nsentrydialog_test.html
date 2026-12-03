@@ -41,6 +41,7 @@
     <button id="searchBtn" class="secondary">Open (Search on editable table)</button>
     <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
     <button id="bothBtn" class="secondary">Open (Selectable + inline fields)</button>
+    <button id="onChangeBtn" class="secondary">Open (Table onChange)</button>
   </div>
   <div class="status" id="status">(not opened yet)</div>
 
@@ -946,6 +947,100 @@
 	      openDemo(layout, data);
       }
 
+      // ---- Demo: one table whose onChange handlers are separate named functions ----
+      // The handlers below are declared as named functions in this demo's scope and passed
+      // by reference (`onChange: onLinesChange`, `onChange: onQtyChange`) - the pattern to
+      // copy into real layouts instead of an inline arrow per field.
+      // Try: edit a Qty (10 -> 12) or a Price cell and tab out. The edit auto-commits, so the
+      // Amount of that row is recomputed from Qty x Price, then the table handler sums every
+      // Amount into Total. The log above the table is numbered and joined with ` | ` (a readonly
+      // textarea renders as static text, so real newlines would collapse), showing the COLUMN entry
+      // first, then the TABLE entry; the onChange count and Total move with them.
+      // Then type a negative Qty (-1) and tab out: the cell reverts to its committed value and
+      // nothing is logged - neither the column nor the table handler runs.
+      function openLinesOnChange() {
+	      let changesCount = 0;
+	      let logNo = 0;
+
+	      // Append one numbered line to the log readback, separated by ` | `. Shared by every
+	      // handler below.
+	      function appendLog(ctx, text) {
+		      logNo += 1;
+		      const prior = ctx.getValue('log');
+		      const line = `${logNo}. ${text}`;
+		      ctx.setValue('log', prior ? `${prior} | ${line}` : line);
+	      }
+
+	      // Keep the row's static Amount in step with Qty x Price. Shared by the two live
+	      // column handlers - the other column is read back from the row being edited.
+	      function setAmountFromRow(ctx) {
+		      const qty = Number(ctx.getTableValue('lines', 'qty', ctx.rowIndex)) || 0;
+		      const price = Number(ctx.getTableValue('lines', 'price', ctx.rowIndex)) || 0;
+		      ctx.setTableValue('lines', 'amount', Math.round(qty * price * 100) / 100, ctx.rowIndex);
+	      }
+
+	      // Column onChange: runs as the edited cell auto-commits, before the table field's.
+	      function onQtyChange(ctx) {
+		      appendLog(ctx, `COLUMN qty onChange: row ${ctx.rowIndex} qty=${ctx.value}`);
+		      setAmountFromRow(ctx);
+	      }
+
+	      function onPriceChange(ctx) {
+		      appendLog(ctx, `COLUMN price onChange: row ${ctx.rowIndex} price=${ctx.value}`);
+		      setAmountFromRow(ctx);
+	      }
+
+	      // Table field onChange: runs once per committed edit, after the column handlers.
+	      function onLinesChange(ctx) {
+		      const rows = Array.isArray(ctx.value) ? ctx.value : [];
+		      const total = rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+		      changesCount += 1;
+		      ctx.setValue('changes', String(changesCount));
+		      ctx.setValue('total', total);
+		      appendLog(ctx, `TABLE onChange: ${rows.length} rows, total=${total}`);
+	      }
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Table onChange (named handlers)',
+		      fields: [
+			      { name: 'total', label: 'Total', type: 'currency', readonly: true, colspan: 1 },
+			      { name: 'changes', label: 'Table onChange count', type: 'integer', readonly: true, colspan: 1 },
+			      { name: 'log', label: 'Event log', type: 'textarea', readonly: true, colspan: 2, break: true },
+			      { name: 'lines', label: 'Lines (readonly + live Qty / Price)', type: 'table', colspan: 3,
+				      readonly: true, allowAdd: false,
+				      columns: [
+					      { name: 'item', label: 'Item', type: 'text', width: 160 },
+					      { name: 'qty', label: 'Qty (validate >= 0)', type: 'integer', width: 90, readonly: false,
+						      validate: (value) => value === '' || Number(value) >= 0,
+						      onChange: onQtyChange },
+					      { name: 'price', label: 'Price', type: 'currency', width: 110, readonly: false,
+						      onChange: onPriceChange },
+					      { name: 'amount', label: 'Amount (Qty x Price)', type: 'currency', width: 110 }
+				      ],
+				      onChange: onLinesChange }
+		      ],
+		      buttons: [
+			      { label: 'Save', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      // Seeded to the sum of the amounts below, so the readback starts consistent.
+		      total: 90,
+		      changes: '0',
+		      // Empty, so the first line the demo logs is numbered 1.
+		      log: '',
+		      lines: [
+			      { item: 'Bolt', qty: 10, price: 2.5, amount: 25 },
+			      { item: 'Washer', qty: 30, price: 1.5, amount: 45 },
+			      { item: 'Nut', qty: 5, price: 4, amount: 20 }
+		      ]
+	      };
+	      openDemo(layout, data);
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
@@ -954,6 +1049,7 @@
       document.getElementById('searchBtn').addEventListener('click', function () { openSearch(); });
       document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
       document.getElementById('bothBtn').addEventListener('click', function () { openBoth(); });
+      document.getElementById('onChangeBtn').addEventListener('click', function () { openLinesOnChange(); });
     });
   </script>
 </body>
