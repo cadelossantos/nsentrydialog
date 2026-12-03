@@ -953,20 +953,22 @@
       // copy into real layouts instead of an inline arrow per field.
       // Try: edit a Qty (10 -> 12) or a Price cell and tab out. The edit auto-commits, so the
       // Amount of that row is recomputed from Qty x Price, then the table handler sums every
-      // Amount into Total. The numbered log above the table shows the COLUMN line first, then
-      // the TABLE line; the onChange count and Total move with them.
+      // Amount into Total. The log above the table is numbered and joined with ` | ` (a readonly
+      // textarea renders as static text, so real newlines would collapse), showing the COLUMN entry
+      // first, then the TABLE entry; the onChange count and Total move with them.
       // Then type a negative Qty (-1) and tab out: the cell reverts to its committed value and
       // nothing is logged - neither the column nor the table handler runs.
       function openLinesOnChange() {
 	      let changesCount = 0;
 	      let logNo = 0;
 
-	      // Append one numbered line to the log readback. Shared by every handler below.
+	      // Append one numbered line to the log readback, separated by ` | `. Shared by every
+	      // handler below.
 	      function appendLog(ctx, text) {
 		      logNo += 1;
 		      const prior = ctx.getValue('log');
 		      const line = `${logNo}. ${text}`;
-		      ctx.setValue('log', prior ? `${prior}\n${line}` : line);
+		      ctx.setValue('log', prior ? `${prior} | ${line}` : line);
 	      }
 
 	      // Keep the row's static Amount in step with Qty x Price. Shared by the two live
