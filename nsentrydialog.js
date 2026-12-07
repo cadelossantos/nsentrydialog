@@ -3230,6 +3230,10 @@ define([], function () {
       ? staged || this._readTableRows($tableField)
       : staged || this._editorValues[fieldName];
     if (this._valuesEqual(committed, normalized)) return this;
+    // The entries a table rebuild actually renders, in rendered order. The
+    // rebuild loop skips array holes, so this is the present entries compacted -
+    // collected here because a guarded write stages exactly these rows.
+    const renderedRows = [];
 
     if (type === 'select') {
       const $wrapper = findByName($editor.find('.nsd-tag-input-wrapper.nsd-single-select')).first();
@@ -3266,6 +3270,7 @@ define([], function () {
         const passRowIndex = isSelectable || this._hasInlineColumn(mode, cols) || mode.search;
         rowsArr.forEach(function (entry, index) {
           rowsHtml += this._buildTableRowHtml(cols, entry || {}, field, false, passRowIndex ? index : undefined);
+          renderedRows.push(entry);
         }, this);
         $field.find('.nsd-table-rows').html(rowsHtml);
         // The rebuild drops the row that was being edited, so its draft record must
@@ -3305,11 +3310,10 @@ define([], function () {
     // An inline commit holds a per-table publication guard: its writes write the
     // DOM and stage the rows, and the commit publishes once when it releases.
     if (type === 'table' && this._isTableGuarded(fieldName)) {
-      // The rebuild above skips array holes, so its rendered positions are the
-      // present entries compacted. Stage exactly those, so a later
+      // Stage the rows the rebuild above rendered, so a later
       // ctx.setTableValue / ctx.setRowSelected index addresses the row it just
       // rendered instead of landing in a hole and shifting every row after it.
-      this._tableStagedRows[String(fieldName)] = normalized.filter(() => true);
+      this._tableStagedRows[String(fieldName)] = renderedRows;
       return this;
     }
     this._processFieldChange(fieldName, published, { ignoreFieldChange: opts.ignoreFieldChange === true });
