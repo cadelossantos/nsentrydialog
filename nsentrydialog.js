@@ -341,6 +341,11 @@ define([], function () {
     // held for, and the rows staged while it is held.
     this._tableGuard = null;
     this._tableStagedRows = Object.create(null);
+    // The tables whose selection changed while that inline publication is in
+    // flight. A selection-only change is invisible to the flagless publication,
+    // so its single publication marks the dialog dirty from this record, which
+    // is consumed there or dropped when the publication is rejected.
+    this._tablePendingSelection = Object.create(null);
     // The uncommitted draft of a click-to-edit table's active row: per table, the
     // row's DOM index, each column's current draft value and the values whose
     // column onChange already ran live (see _liveColumnCellChange).
@@ -923,6 +928,7 @@ define([], function () {
     this._tableSeedRows = Object.create(null);
     this._tableGuard = null;
     this._tableStagedRows = Object.create(null);
+    this._tablePendingSelection = Object.create(null);
     this._liveColumnDraft = Object.create(null);
     this._inlinePublication = false;
     const seedFields = Array.isArray(formLayout.fields) ? formLayout.fields : [];
@@ -1934,6 +1940,59 @@ define([], function () {
   };
 
   /**
+   * Set one row's selection flag on a selection-effective table - the
+   * programmatic counterpart of that row's own checkbox, so a column onChange
+   * can decide whether the row it just edited becomes selected. Writes the same
+   * committed value and box state the checkbox writes and syncs the header, so
+   * Save, the select-all box and the filter keep one representation. Selection
+   * stays Save-only: it never dispatches the table's onChange, never re-renders
+   * a row and never calls setValue. Chainable, and a no-op for an unknown or
+   * non-selectable table, a table whose markup is not mounted, an index out of
+   * range and any other argument type.
+   */
+  EntryDialog.prototype.setRowSelected = function (table, rowIndex, isSelected) {
+    // Only a string or a number names a table. Nothing else is stringified, so a
+    // caller-supplied object with a throwing toString cannot raise here.
+    if (typeof table !== 'string' && typeof table !== 'number') return this;
+    const field = this._getLayoutField(String(table));
+    if (!field || field.type !== 'table' || !this._tableModes(field).selectable) return this;
+    const $field = this._findTableField(table);
+    if (!$field.length) return this;
+    if (!Number.isInteger(rowIndex) || rowIndex < 0) return this;
+    // The indexed child of the rows container, as the row index is defined
+    // everywhere else (a blank row and the empty-state placeholder included).
+    const $rows = $field.find('.nsd-table-rows');
+    const el = $rows.length ? $rows[0].children[rowIndex] : null;
+    if (!el) return this;
+    const $row = this.$(el);
+    if (!$row.hasClass('nsd-table-row')) return this;
+    const flag = !!isSelected;
+    this._setRowSelected($row, flag);
+    $row.find('.nsd-table-row-select').prop('checked', flag);
+    const key = String(table);
+    const guarded = this._isTableGuarded(key);
+    // While this table's inline commit runs, its staged rows are what a later
+    // ctx.setTableValue in the same callback rebuilds from, so they carry the
+    // flag too. Replaced with a copy, so nothing the caller passed is modified.
+    const staged = this._tableStagedRows[key];
+    if (guarded && Array.isArray(staged) && rowIndex < staged.length) {
+      const copy = staged.slice();
+      const entry = Object.assign({}, copy[rowIndex] || {});
+      if (flag) entry.selected = true;
+      else delete entry.selected;
+      copy[rowIndex] = entry;
+      this._tableStagedRows[key] = copy;
+    }
+    this._syncTableSelectAll($field);
+    // Outside a commit the write dirties the dialog like the checkbox does; a
+    // commit defers that to its single publication, which is the only place that
+    // can still be rejected.
+    if (guarded) this._tablePendingSelection[key] = true;
+    else this._editorDirty = true;
+    return this;
+  };
+
+  /**
    * A table row's displayed text for the search filter: static cells by their
    * text, single-select cells by their label, live controls by their current
    * value, checkbox cells as yes/no. The selection column is excluded.
@@ -2724,6 +2783,10 @@ define([], function () {
     } finally {
       this._inlinePublication = wasPublishing;
       if (snapshotKey != null) delete this._tableRollbackSnapshots[snapshotKey];
+      // One publication is over: a selection write it did not consume (it was
+      // rejected, so the callback's writes were rolled back) leaves nothing
+      // behind to dirty a later edit.
+      if (snapshotKey != null) delete this._tablePendingSelection[String(snapshotKey)];
     }
   };
 
@@ -3376,6 +3439,9 @@ define([], function () {
         copy[idx] = row;
         return self.setValue(table, copy);
       },
+      setRowSelected: function (table, idx, flag) {
+        return self.setRowSelected(table, idx, flag);
+      },
     };
     // reloadOptions is a select-field-only concern - attach it only when the
     // scoped field is a select/multi-select (resolved by name).
@@ -3546,7 +3612,18 @@ define([], function () {
     if (!field) return;
     const normalized = this._normalizeFieldValue(field, rawValue);
     const prev = this._editorValues[fieldName];
-    if (this._valuesEqual(prev, normalized)) return;
+    if (this._valuesEqual(prev, normalized)) {
+      // A publication whose flagless rows equal the baseline is not a value
+      // change, but a selection it wrote during the inline commit was still a
+      // change to keep on discard. No validation runs here, so nothing can
+      // reject it: the pending record is consumed as dirty. A rejected
+      // publication drops its record instead (see _commitTableCellInline).
+      if (field.type === 'table' && this._tablePendingSelection[String(fieldName)]) {
+        delete this._tablePendingSelection[String(fieldName)];
+        this._editorDirty = true;
+      }
+      return;
+    }
 
     if (typeof field.validate === 'function') {
       const vCtx = this._buildCtx({ name: fieldName, value: normalized });
