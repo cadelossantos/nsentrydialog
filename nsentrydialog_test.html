@@ -1072,22 +1072,28 @@
       //    selectable" line is logged with returnedDialog: true, no error appears, and its
       //    own count goes up by exactly one.
       // 9. A4.2 / A4.4 - type anything in "Probe calls" and tab out: one line per call
-      //    (unknown table, null, an object, -1, 1.5, 999, then a valid row 5) - only the
-      //    valid one ticks row 5 (O-06), every other call leaves the flags as they were, and
-      //    nothing throws. That field's own change marks the dialog dirty.
-      // 10. A3.1 / A3.2 - tick rows with Qty edits until only one visible row is unticked:
-      //    the header box reads indeterminate; tick that one and it becomes checked. Type a
-      //    query that hides rows (e.g. "dock") and tick the remaining visible rows: the
-      //    header reads checked while the hidden rows stay unticked; clear the query and they
-      //    come back unticked.
-      // 11. A4.5 - on a fresh demo, with nothing typed yet, run
+      //    (unknown table, null, an object, -1, 1.5, 999, then a valid row 5), each line naming
+      //    what that call is expected to do - only the valid one ticks row 5 (O-06), every other
+      //    call leaves the flags as they were, and nothing throws. That field's own change marks
+      //    the dialog dirty.
+      // 10. A3.1 - tick rows with Qty edits until only one visible row is unticked: the header
+      //    box reads indeterminate; tick that one and it becomes checked.
+      // 11. A3.2 - on a FRESH demo (flags as seeded), type "dock" in the search box: O-01 and
+      //    O-04 stay visible, the other four rows are hidden. Edit O-01's Qty to 6 to tick the
+      //    last unticked visible row (O-04 is seeded ticked): the header box reads checked even
+      //    though hidden rows are unticked (O-03, O-05, O-06) - it counts visible rows only.
+      //    Edit O-04's Qty to 2 to clear one visible row: the header reads indeterminate; clear
+      //    O-01 the same way and it reads unchecked. Clear the query: O-02 is still ticked while
+      //    O-01, O-03, O-04, O-05 and O-06 are unticked - the hidden rows kept their flags.
+      // 12. A4.5 - on a fresh demo, with nothing typed yet, run
       //    nsdProbeSetRowSelected('pickOrders', 0, true) in the DevTools console while the
       //    dialog is open: it logs returnedDialog: true and ticks O-01, then closing with X
       //    prompts to discard. No page button is used - the modal backdrop covers the page.
-      // 12. A2.4 / A1.3 - press Save: the status panel lists only the ticked rows, each with
-      //    selected: true and the values the callbacks wrote. Then open "Open (Inline edge
-      //    cases)" and repeat one column-validate, one validateRow and one table-field
-      //    rejection: each still reverts and publishes nothing.
+      // 13. A2.4 / A1.3 - in the SAME dialog as step 2 (do not re-open), press Save: the
+      //    returned rows include O-01 with qty 6 and selected: true - the tick from step 2 - and
+      //    O-04, and exclude O-02 - the clear from step 2. Rows a later step ticked come back too.
+      //    Then open "Open (Inline edge cases)" and repeat one column-validate, one validateRow
+      //    and one table-field rejection: each still reverts and publishes nothing.
       function openSelectOnEdit() {
 	      let orderCount = 0;
 	      let plainCount = 0;
@@ -1114,18 +1120,20 @@
 			      // ticks a row. One line per call, flags read back through ctx.getTableValue.
 			      { name: 'probeText', label: 'Probe calls (one log line per argument case)', type: 'text', colspan: 3, break: true,
 				      onChange: (ctx) => {
+					      // Each row is [ name, table, index, flag, expected result ] - the log names what
+					      // that call should do, so the valid one is not labelled like the bad ones.
 					      const calls = [
-						      [ 'unknown table', 'noSuchTable', 0, true ],
-						      [ 'table null', null, 0, true ],
-						      [ 'table object', { name: 'pickOrders' }, 0, true ],
-						      [ 'index -1', 'pickOrders', -1, true ],
-						      [ 'index 1.5', 'pickOrders', 1.5, true ],
-						      [ 'index 999', 'pickOrders', 999, true ],
-						      [ 'VALID: row 5', 'pickOrders', 5, true ]
+						      [ 'unknown table', 'noSuchTable', 0, true, 'no effect' ],
+						      [ 'table null', null, 0, true, 'no effect' ],
+						      [ 'table object', { name: 'pickOrders' }, 0, true, 'no effect' ],
+						      [ 'index -1', 'pickOrders', -1, true, 'no effect' ],
+						      [ 'index 1.5', 'pickOrders', 1.5, true, 'no effect' ],
+						      [ 'index 999', 'pickOrders', 999, true, 'no effect' ],
+						      [ 'VALID: row 5', 'pickOrders', 5, true, 'row 5 (O-06) ticks' ]
 					      ];
 					      calls.forEach((call) => {
 						      const result = ctx.setRowSelected(call[1], call[2], call[3]);
-						      logLine(`[setRowSelected] ${call[0]} (expected: no effect)`, {
+						      logLine(`[setRowSelected] ${call[0]} - expected: ${call[4]}`, {
 							      call: `${String(call[1])} #${String(call[2])}`,
 							      returnedDialog: result === lastHost,
 							      checkedRows: checkedRows(ctx, 'pickOrders')

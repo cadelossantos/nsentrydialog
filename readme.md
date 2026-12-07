@@ -196,12 +196,16 @@ A caller's column `onChange` can select or clear **its own row** with
 qualified can tick its row without a second click. It writes the same `selected`
 flag a checkbox click writes, so that row's box and the select-all header follow
 immediately (the header keeps its filtered-row rule) and Save returns the same
-rows; a field-level `onChange` can call it too. An accepted edit marks the dialog
-dirty even when the only change was that selection, so closing prompts to
-discard, while a rejected edit - the column `validate`, the `validateRow` or the
-table-field `validate` - reverts the flag together with the cell and leaves the
-dialog clean. It never dispatches the table's `onChange`, never re-renders a row
-and never writes a table value.
+rows; a field-level `onChange` can call it too. A selection it makes during an
+inline commit is still a change: an accepted edit marks the dialog dirty even
+when the only change was that selection (such a commit publishes nothing - no
+field `validate` and no table `onChange`, see the order list below), so closing
+prompts to discard. A rejected edit - the column `validate`, the `validateRow` or
+the table-field `validate` - reverts the flag together with the cell; it does not
+mark the dialog dirty, but a dialog that was already dirty stays dirty, and
+writes the callback made to other fields are already committed and stay. It
+never dispatches the table's `onChange`, never re-renders a row and never writes
+a table value.
 
 `ctx.setRowSelected` is a **no-op** for a table that is not `selectable`, an
 unknown or not-yet-mounted table, an index that is not a row of that table, and
@@ -214,8 +218,10 @@ other points of a render and a commit and what the call does there is
 **unspecified** - validation stays a pure accept/reject gate either way. An
 explicit `setValue('<table>', rows)` replacement takes the supplied rows'
 `selected` flags and therefore **overrides** an earlier `setRowSelected` (see
-above), while `ctx.setTableValue` and `setRowSelected` are order-independent
-within one callback.
+above). Order-independence is claimed for one pair only: a `ctx.setTableValue`
+cell write and a `ctx.setRowSelected` selection write on the **same** table,
+while that table's inline commit holds its guard - whichever runs first, both the
+cell value and the flag survive. No other pair of writes is order-independent.
 
 **Inline columns.** On a table with literal `readonly: true` (and not
 `view: true`), a column declaring literal `readonly: false` renders its cells as
@@ -258,7 +264,13 @@ Order of an inline commit and its single publication:
    table field's `onChange`, exactly once, after the callback returned. That
    publication stays inside the callback's gesture, so a field the callback
    already wrote does not run its own `onChange` a second time, and a
-   `reloadOptions` for another table publishes that table once as well.
+   `reloadOptions` for another table publishes that table once as well. "Exactly
+   once" is for a commit that changes the table's **value** - its rows without the
+   `selected` flags. A commit that leaves that value as it was, because the
+   callback wrote the edit back to its previous value or because only the
+   selection changed, publishes **nothing**: no field `validate`, no
+   summary/dependents and no table `onChange` run, while a selection it wrote
+   still marks the dialog dirty (see **Dirty tracking**).
 
 Two different rejections, at two different points of that order:
 
@@ -316,8 +328,10 @@ Selection).
 dialog dirty, so closing it prompts to discard; typing in the table search box,
 filtering a live select cell's own choice list, and a rejected inline edit do not.
 A row selected or cleared through `ctx.setRowSelected` counts as an accepted
-change: it marks the dialog dirty even when the edit changed no other value,
-while a rejected edit leaves the dialog clean.
+change: it marks the dialog dirty even when the edit changed no other value and
+nothing is published. These rules say what an edit **marks**: a rejected edit does
+not mark the dialog dirty and an already dirty dialog stays dirty, and a
+rejection does not undo writes the callback made to other fields.
 
 **Live column `onChange` (click-to-edit rows).** This one needs no opt-in: on
 every table that renders click-to-edit rows (not literally `readonly: true`, not
