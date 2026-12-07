@@ -221,7 +221,12 @@ explicit `setValue('<table>', rows)` replacement takes the supplied rows'
 above). Order-independence is claimed for one pair only: a `ctx.setTableValue`
 cell write and a `ctx.setRowSelected` selection write on the **same** table,
 while that table's inline commit holds its guard - whichever runs first, both the
-cell value and the flag survive. No other pair of writes is order-independent.
+cell value and the flag survive. The supported pairing names the table in both
+calls as the field name string; `ctx.table` is exactly that string. A numeric
+table name is accepted by `ctx.setRowSelected` (it compares names as strings),
+but `ctx.setTableValue` hands its argument to `setValue`, whose DOM lookup
+compares the field name strictly, so a numeric name there writes no cell while
+the selection write still lands.
 
 **Inline columns.** On a table with literal `readonly: true` (and not
 `view: true`), a column declaring literal `readonly: false` renders its cells as

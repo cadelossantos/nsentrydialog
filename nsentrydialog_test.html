@@ -1057,17 +1057,20 @@
       //    one per edit and the published value above the table carries no `selected` key.
       // 3. A1.2 - edit a Chain cell: that row ticks and "Chained write" above the table
       //    shows the text the callback wrote with setValue in the same statement.
-      // 4. A5.1 / A5.2 - edit a "Flag then cell" cell (setter first) and then a "Cell then
-      //    flag" cell (setter second): in both orders the row's box is ticked and the Echo
-      //    cell shows the value that callback wrote. One count step per edit.
-      // 5. A5.3 - edit Qty to 13: the table-field validate rejects that publication, so the
-      //    cell reverts, the box returns to its previous state and the count does not move.
-      // 6. A6.1 - on a fresh demo, edit a Restore cell (every row is seeded 0 and the
-      //    callback writes 0 back, then selects its row): the box ticks, the count stays put
-      //    and closing with X prompts to discard - the selection alone dirtied the dialog.
-      // 7. A6.2 - on a fresh demo, edit Qty to 13: that column's callback does nothing but
-      //    select, so the rejected publication rolls the box back too; the count stays put
-      //    and closing with X does NOT prompt.
+      // 4. A5.1 / A5.2 - coexistence, on rows that start UNTICKED: edit a "Flag then cell"
+      //    cell on O-03 (setter first) and then a "Cell then flag" cell on O-05 (setter second).
+      //    In both orders that row's box ends ticked and the Echo cell shows the value its
+      //    callback wrote. One count step per edit.
+      // 5. A5.3 - on a FRESH demo, edit Qty of O-01 (unticked) to 13: the table-field validate
+      //    rejects that publication, so the cell reverts, the box comes back unticked as it
+      //    started (a box left ticked here would mean the selection was not rolled back) and
+      //    the count does not move.
+      // 6. A6.1 - on a FRESH demo, edit a Restore cell on O-01 (unticked; every row is seeded 0
+      //    and the callback writes 0 back, then selects its row): its box ticks, the count stays
+      //    put and closing with X prompts to discard - the selection alone dirtied the dialog.
+      // 7. A6.2 - on a FRESH demo, repeat step 5's rejected edit (Qty of unticked O-01 to 13) and
+      //    close with X: the cell and the box revert as in step 5, the count stays put and X
+      //    does NOT prompt - the rejected edit left the dialog clean.
       // 8. A4.1 - edit a cell of "plainRows": it has no checkbox column, one "not
       //    selectable" line is logged with returnedDialog: true, no error appears, and its
       //    own count goes up by exactly one.
