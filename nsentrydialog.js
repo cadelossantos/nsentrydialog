@@ -3305,7 +3305,11 @@ define([], function () {
     // An inline commit holds a per-table publication guard: its writes write the
     // DOM and stage the rows, and the commit publishes once when it releases.
     if (type === 'table' && this._isTableGuarded(fieldName)) {
-      this._tableStagedRows[String(fieldName)] = normalized;
+      // The rebuild above skips array holes, so its rendered positions are the
+      // present entries compacted. Stage exactly those, so a later
+      // ctx.setTableValue / ctx.setRowSelected index addresses the row it just
+      // rendered instead of landing in a hole and shifting every row after it.
+      this._tableStagedRows[String(fieldName)] = normalized.filter(() => true);
       return this;
     }
     this._processFieldChange(fieldName, published, { ignoreFieldChange: opts.ignoreFieldChange === true });
