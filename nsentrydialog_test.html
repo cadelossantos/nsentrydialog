@@ -1055,48 +1055,48 @@
       // 2. A2.1 / A2.2 - edit Qty of O-01 (2 -> 6) and tab out: its box ticks. Edit Qty of
       //    O-02 (7 -> 2): its box clears. A2.3 - the table onChange count goes up by exactly
       //    one per edit and the published value above the table carries no `selected` key.
-      // 3. A1.2 - edit a Chain cell: that row ticks and "Chained write" above the table
+      // 3. A2.4 - in this same dialog (do not re-open), press Save: the returned rows include
+      //    O-01 with qty 6 and selected: true - the tick from step 2 - and O-04 as seeded, and
+      //    exclude O-02 - the clear from step 2.
+      // 4. A1.2 - edit a Chain cell: that row ticks and "Chained write" above the table
       //    shows the text the callback wrote with setValue in the same statement.
-      // 4. A5.1 / A5.2 - coexistence, on rows that start UNTICKED: edit a "Flag then cell"
+      // 5. A5.1 / A5.2 - coexistence, on rows that start UNTICKED: edit a "Flag then cell"
       //    cell on O-03 (setter first) and then a "Cell then flag" cell on O-05 (setter second).
       //    In both orders that row's box ends ticked and the Echo cell shows the value its
       //    callback wrote. One count step per edit.
-      // 5. A5.3 - on a FRESH demo, edit Qty of O-01 (unticked) to 13: the table-field validate
+      // 6. A5.3 - on a FRESH demo, edit Qty of O-01 (unticked) to 13: the table-field validate
       //    rejects that publication, so the cell reverts, the box comes back unticked as it
       //    started (a box left ticked here would mean the selection was not rolled back) and
       //    the count does not move.
-      // 6. A6.1 - on a FRESH demo, edit a Restore cell on O-01 (unticked; every row is seeded 0
+      // 7. A6.1 - on a FRESH demo, edit a Restore cell on O-01 (unticked; every row is seeded 0
       //    and the callback writes 0 back, then selects its row): its box ticks, the count stays
       //    put and closing with X prompts to discard - the selection alone dirtied the dialog.
-      // 7. A6.2 - on a FRESH demo, repeat step 5's rejected edit (Qty of unticked O-01 to 13) and
-      //    close with X: the cell and the box revert as in step 5, the count stays put and X
+      // 8. A6.2 - on a FRESH demo, repeat step 6's rejected edit (Qty of unticked O-01 to 13) and
+      //    close with X: the cell and the box revert as in step 6, the count stays put and X
       //    does NOT prompt - the rejected edit left the dialog clean.
-      // 8. A4.1 - edit a cell of "plainRows": it has no checkbox column, one "not
+      // 9. A4.1 - edit a cell of "plainRows": it has no checkbox column, one "not
       //    selectable" line is logged with returnedDialog: true, no error appears, and its
       //    own count goes up by exactly one.
-      // 9. A4.2 / A4.4 - type anything in "Probe calls" and tab out: one line per call
+      // 10. A4.2 / A4.4 - type anything in "Probe calls" and tab out: one line per call
       //    (unknown table, null, an object, -1, 1.5, 999, then a valid row 5), each line naming
       //    what that call is expected to do - only the valid one ticks row 5 (O-06), every other
       //    call leaves the flags as they were, and nothing throws. That field's own change marks
       //    the dialog dirty.
-      // 10. A3.1 - tick rows with Qty edits until only one visible row is unticked: the header
+      // 11. A3.1 - tick rows with Qty edits until only one visible row is unticked: the header
       //    box reads indeterminate; tick that one and it becomes checked.
-      // 11. A3.2 - on a FRESH demo (flags as seeded), type "dock" in the search box: O-01 and
+      // 12. A3.2 - on a FRESH demo (flags as seeded), type "dock" in the search box: O-01 and
       //    O-04 stay visible, the other four rows are hidden. Edit O-01's Qty to 6 to tick the
       //    last unticked visible row (O-04 is seeded ticked): the header box reads checked even
       //    though hidden rows are unticked (O-03, O-05, O-06) - it counts visible rows only.
       //    Edit O-04's Qty to 2 to clear one visible row: the header reads indeterminate; clear
       //    O-01 the same way and it reads unchecked. Clear the query: O-02 is still ticked while
       //    O-01, O-03, O-04, O-05 and O-06 are unticked - the hidden rows kept their flags.
-      // 12. A4.5 - on a fresh demo, with nothing typed yet, run
+      // 13. A4.5 - on a fresh demo, with nothing typed yet, run
       //    nsdProbeSetRowSelected('pickOrders', 0, true) in the DevTools console while the
       //    dialog is open: it logs returnedDialog: true and ticks O-01, then closing with X
       //    prompts to discard. No page button is used - the modal backdrop covers the page.
-      // 13. A2.4 / A1.3 - in the SAME dialog as step 2 (do not re-open), press Save: the
-      //    returned rows include O-01 with qty 6 and selected: true - the tick from step 2 - and
-      //    O-04, and exclude O-02 - the clear from step 2. Rows a later step ticked come back too.
-      //    Then open "Open (Inline edge cases)" and repeat one column-validate, one validateRow
-      //    and one table-field rejection: each still reverts and publishes nothing.
+      // 14. A1.3 - open "Open (Inline edge cases)" and repeat one column-validate, one
+      //    validateRow and one table-field rejection: each still reverts and publishes nothing.
       function openSelectOnEdit() {
 	      let orderCount = 0;
 	      let plainCount = 0;

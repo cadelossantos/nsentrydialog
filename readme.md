@@ -203,21 +203,25 @@ field `validate` and no table `onChange`, see the order list below), so closing
 prompts to discard. A rejected edit - the column `validate`, the `validateRow` or
 the table-field `validate` - reverts the flag together with the cell; it does not
 mark the dialog dirty, but a dialog that was already dirty stays dirty, and
-writes the callback made to other fields are already committed and stay. It
-never dispatches the table's `onChange`, never re-renders a row and never writes
-a table value.
+writes the callback made to other fields are already committed and stay. That
+rollback covers the edited table only: a row selected on a **different** table
+is not reverted with it - the selection takes effect immediately and stays
+ticked. It never dispatches the table's `onChange`, never re-renders a row and
+never writes a table value.
 
 `ctx.setRowSelected` is a **no-op** for a table that is not `selectable`, an
 unknown or not-yet-mounted table, an index that is not a row of that table, and
 any `table` argument that is not a string or a number; it returns the dialog
 either way, so it chains (`ctx.setRowSelected(table, i, true).setValue(...)`).
 `index` is the 0-based row position, the same index as `ctx.rowIndex` and
-`ctx.getTableValue`. It is **not supported** from `validate`, `validateRow` or a
-resolver (`visible`, `defaultValue`, `options`, `table.rowInit`): those run at
-other points of a render and a commit and what the call does there is
-**unspecified** - validation stays a pure accept/reject gate either way. An
-explicit `setValue('<table>', rows)` replacement takes the supplied rows'
-`selected` flags and therefore **overrides** an earlier `setRowSelected` (see
+`ctx.getTableValue`, and it must be a non-negative integer **number**: the
+argument is never coerced, so a numeric string such as `'0'` is a no-op. It is
+**not supported** from `validate`, `validateRow` or a resolver (`visible`,
+`defaultValue`, `options`, `table.rowInit`): those run at other points of a
+render and a commit and what the call does there is **unspecified** - validation
+stays a pure accept/reject gate either way. An explicit
+`setValue('<table>', rows)` replacement takes the supplied rows' `selected`
+flags and therefore **overrides** an earlier `setRowSelected` (see
 above). Order-independence is claimed for one pair only: a `ctx.setTableValue`
 cell write and a `ctx.setRowSelected` selection write on the **same** table,
 while that table's inline commit holds its guard - whichever runs first, both the
@@ -235,11 +239,13 @@ the normal live controls; every other column stays static. Such a table shows no
 edited cell by cell. A cell commits on its `change` (blur, Enter, select pick,
 checkbox click), merged over that row's committed value, so static, hidden
 (`visible: false`) and unrendered columns keep their values. Enter commits a live
-text / number / date cell and leaves focus in that cell - the table's `onChange`
-still fires exactly once (a native `change` and the Enter fallback are
-idempotent). Enter only commits a control whose **displayed** value differs from
-its last accepted value - the value it was rendered with, or what the last commit
-or revert on that cell left it showing - never a re-reading of the stored data.
+text / number / date cell and leaves focus in that cell - a native `change` and
+the Enter fallback are idempotent, so the edit gets one publication attempt, and
+the table's `onChange` fires only when that commit changes the table's flagless
+value (see the order list below; zero times otherwise). Enter only commits a
+control whose **displayed** value differs from its last accepted value - the
+value it was rendered with, or what the last commit or revert on that cell left
+it showing - never a re-reading of the stored data.
 A cell still showing its column `defaultValue`, a `datetime` rendered as `hh:mm`
 (seconds dropped), a grouped number whose commas focus stripped, a value an
 earlier Enter already committed, and a value a rejected edit silently restored
@@ -261,10 +267,12 @@ Order of an inline commit and its single publication:
 2. the table's `validateRow`,
 3. the row is written,
 4. that column's `onChange` - its `ctx.setTableValue` writes, its
-   `ctx.setRowSelected` selection writes and any `ctx.reloadOptions` rebuild it
-   triggers through a driver field, are folded into this commit, each write seeing
-   the previous one (a selection write alone still dirties the dialog - see
-   **Selection**),
+   `ctx.setRowSelected` selection writes on that **same** table and any
+   `ctx.reloadOptions` rebuild it triggers through a driver field, are folded into
+   this commit, each write seeing the previous one (a selection write alone still
+   dirties the dialog - see **Selection**); a selection write it makes on another
+   table is not folded but lands immediately, and the edited table's rollback
+   leaves it in place,
 5. one publication: field `validate` -> dialog dirty -> summary/dependents -> the
    table field's `onChange`, exactly once, after the callback returned. That
    publication stays inside the callback's gesture, so a field the callback
@@ -295,7 +303,9 @@ Two different rejections, at two different points of that order:
   callback's writes to the table are discarded, its `reloadOptions` rebuild
   included. The table field's `onChange` never fires, the dialog is not marked
   dirty by that edit, and the edit gets exactly one publication attempt. Writes
-  the callback made to *other* fields are already committed and stay.
+  the callback made to *other* fields are already committed and stay, and a
+  selection it made on a **different** table is not rolled back either: that row
+  is ticked immediately and stays ticked.
 
 `required` is **not** enforced per cell - Save gates it. Two things it never
 does: a hidden **non-table field** never gates Save, and a table is never gated on
