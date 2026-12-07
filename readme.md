@@ -191,6 +191,32 @@ resolver that reads the table through `ctx.getTableValue` sees the **raw seeded
 rows** - blank rows and flags intact, in their original order - exactly what it
 saw before selection existed.
 
+A caller's column `onChange` can select or clear **its own row** with
+`ctx.setRowSelected(ctx.table, ctx.rowIndex, flag)`, so a value that just
+qualified can tick its row without a second click. It writes the same `selected`
+flag a checkbox click writes, so that row's box and the select-all header follow
+immediately (the header keeps its filtered-row rule) and Save returns the same
+rows; a field-level `onChange` can call it too. An accepted edit marks the dialog
+dirty even when the only change was that selection, so closing prompts to
+discard, while a rejected edit - the column `validate`, the `validateRow` or the
+table-field `validate` - reverts the flag together with the cell and leaves the
+dialog clean. It never dispatches the table's `onChange`, never re-renders a row
+and never writes a table value.
+
+`ctx.setRowSelected` is a **no-op** for a table that is not `selectable`, an
+unknown or not-yet-mounted table, an index that is not a row of that table, and
+any `table` argument that is not a string or a number; it returns the dialog
+either way, so it chains (`ctx.setRowSelected(table, i, true).setValue(...)`).
+`index` is the 0-based row position, the same index as `ctx.rowIndex` and
+`ctx.getTableValue`. It is **not supported** from `validate`, `validateRow` or a
+resolver (`visible`, `defaultValue`, `options`, `table.rowInit`): those run at
+other points of a render and a commit and what the call does there is
+**unspecified** - validation stays a pure accept/reject gate either way. An
+explicit `setValue('<table>', rows)` replacement takes the supplied rows'
+`selected` flags and therefore **overrides** an earlier `setRowSelected` (see
+above), while `ctx.setTableValue` and `setRowSelected` are order-independent
+within one callback.
+
 **Inline columns.** On a table with literal `readonly: true` (and not
 `view: true`), a column declaring literal `readonly: false` renders its cells as
 the normal live controls; every other column stays static. Such a table shows no
@@ -223,9 +249,11 @@ Order of an inline commit and its single publication:
 1. the column's `validate`,
 2. the table's `validateRow`,
 3. the row is written,
-4. that column's `onChange` - its `ctx.setTableValue` writes, and any
-   `ctx.reloadOptions` rebuild it triggers through a driver field, are folded into
-   this commit, each write seeing the previous one,
+4. that column's `onChange` - its `ctx.setTableValue` writes, its
+   `ctx.setRowSelected` selection writes and any `ctx.reloadOptions` rebuild it
+   triggers through a driver field, are folded into this commit, each write seeing
+   the previous one (a selection write alone still dirties the dialog - see
+   **Selection**),
 5. one publication: field `validate` -> dialog dirty -> summary/dependents -> the
    table field's `onChange`, exactly once, after the callback returned. That
    publication stays inside the callback's gesture, so a field the callback
@@ -287,6 +315,9 @@ Selection).
 **Dirty tracking.** Toggling a checkbox and an accepted inline edit mark the
 dialog dirty, so closing it prompts to discard; typing in the table search box,
 filtering a live select cell's own choice list, and a rejected inline edit do not.
+A row selected or cleared through `ctx.setRowSelected` counts as an accepted
+change: it marks the dialog dirty even when the edit changed no other value,
+while a rejected edit leaves the dialog clean.
 
 **Live column `onChange` (click-to-edit rows).** This one needs no opt-in: on
 every table that renders click-to-edit rows (not literally `readonly: true`, not
@@ -354,13 +385,19 @@ ctx = {
   value, values,                       // value = current; values = live snapshot
   getValue(name), setValue(name, v, opts?),
   getTableValue(table, col, index), setTableValue(table, col, v, index),
+  setRowSelected(table, index, flag),  // one row's selection flag (selectable table)
   reloadOptions(name),                 // select/multi-select ctx ONLY
   table, column, rowIndex,             // table-scoped extras
 }
 ```
 
-Reads via `getValue` / `getTableValue` are the working values; writes only via
-`setValue` / `setTableValue`. `reloadOptions` rebuilds a dependent field's options.
+Reads via `getValue` / `getTableValue` are the working values; writes go through
+`setValue` / `setTableValue`, plus `setRowSelected` for one row's selection flag
+(see **Selection**). `setRowSelected(table, index, flag)` ticks or clears that row
+of a `selectable` table - call it from an `onChange`: a column `onChange` during
+its inline commit, or a field `onChange`. It is not a table write: no table value
+is published and no table `onChange` fires. `reloadOptions` rebuilds a dependent
+field's options.
 Every table passes `ctx.rowIndex` to its column resolvers on the first render. For
 a table that uses a new option it is the same after a rebuild too, so a resolver
 that reads it keeps the same answer: a table with an inline column or

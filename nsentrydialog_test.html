@@ -42,6 +42,7 @@
     <button id="edgeBtn" class="secondary">Open (Inline edge cases)</button>
     <button id="bothBtn" class="secondary">Open (Selectable + inline fields)</button>
     <button id="liveChangeBtn" class="secondary">Open (Live column onChange)</button>
+    <button id="selectOnEditBtn" class="secondary">Open (Select row on edit)</button>
   </div>
   <div class="status" id="status">(not opened yet)</div>
 
@@ -292,11 +293,15 @@
 	      }
       }
 
+      // The EntryDialog instance the last demo opened - create() returns it - so a demo can
+      // reach the ctx a callback receives from outside any callback.
+      let lastHost = null;
+
       // Shared open/save wrapper for the table-feature demos below: same status-panel
       // logging as the existing demos, so every save shows the returned valueObj.
       function openDemo(layout, data) {
 	      try {
-		      nsd.create(layout, data, {
+		      lastHost = nsd.create(layout, data, {
 			      success: function (result, valueObj) {
 				      if (result === null) logLine('[NO-SAVE CLOSE] result=' + result + ' valueObj =', valueObj);
 				      else logLine('[SAVE] result=' + result + ' valueObj =', valueObj);
@@ -1035,6 +1040,220 @@
 	      openDemo(layout, data);
       }
 
+      // ---- Demo: select a row from a cell callback (ctx.setRowSelected) ----
+      // `pickOrders` is a selectable inline table whose live columns call the new ctx
+      // member; `plainRows` is an inline table WITHOUT `selectable`, where the same call
+      // is a no-op. Two readonly fields above them count the publications, and the probe
+      // text field makes the bad-argument calls.
+      //
+      // Manual steps (keep the browser console open; each step starts from a freshly
+      // opened demo unless it says otherwise):
+      // 1. A4.3 - open this demo. The console shows one "[setRowSelected] pre-mount call
+      //    from a visible resolver" line with row0SelectedBefore and row0SelectedAfter both
+      //    false: the call ran before the rows were mounted, so it changed nothing, no
+      //    error is logged, and the table opens with O-02 and O-04 ticked and O-01 not.
+      // 2. A2.1 / A2.2 - edit Qty of O-01 (2 -> 6) and tab out: its box ticks. Edit Qty of
+      //    O-02 (7 -> 2): its box clears. A2.3 - the table onChange count goes up by exactly
+      //    one per edit and the published value above the table carries no `selected` key.
+      // 3. A1.2 - edit a Chain cell: that row ticks and "Chained write" above the table
+      //    shows the text the callback wrote with setValue in the same statement.
+      // 4. A5.1 / A5.2 - edit a "Flag then cell" cell (setter first) and then a "Cell then
+      //    flag" cell (setter second): in both orders the row's box is ticked and the Echo
+      //    cell shows the value that callback wrote. One count step per edit.
+      // 5. A5.3 - edit Qty to 13: the table-field validate rejects that publication, so the
+      //    cell reverts, the box returns to its previous state and the count does not move.
+      // 6. A6.1 - on a fresh demo, edit a Restore cell (every row is seeded 0 and the
+      //    callback writes 0 back, then selects its row): the box ticks, the count stays put
+      //    and closing with X prompts to discard - the selection alone dirtied the dialog.
+      // 7. A6.2 - on a fresh demo, edit Qty to 13: that column's callback does nothing but
+      //    select, so the rejected publication rolls the box back too; the count stays put
+      //    and closing with X does NOT prompt.
+      // 8. A4.1 - edit a cell of "plainRows": it has no checkbox column, one "not
+      //    selectable" line is logged with returnedDialog: true, no error appears, and its
+      //    own count goes up by exactly one.
+      // 9. A4.2 / A4.4 - type anything in "Probe calls" and tab out: one line per call
+      //    (unknown table, null, an object, -1, 1.5, 999, then a valid row 5) - only the
+      //    valid one ticks row 5 (O-06), every other call leaves the flags as they were, and
+      //    nothing throws. That field's own change marks the dialog dirty.
+      // 10. A3.1 / A3.2 - tick rows with Qty edits until only one visible row is unticked:
+      //    the header box reads indeterminate; tick that one and it becomes checked. Type a
+      //    query that hides rows (e.g. "dock") and tick the remaining visible rows: the
+      //    header reads checked while the hidden rows stay unticked; clear the query and they
+      //    come back unticked.
+      // 11. A4.5 - on a fresh demo, with nothing typed yet, run
+      //    nsdProbeSetRowSelected('pickOrders', 0, true) in the DevTools console while the
+      //    dialog is open: it logs returnedDialog: true and ticks O-01, then closing with X
+      //    prompts to discard. No page button is used - the modal backdrop covers the page.
+      // 12. A2.4 / A1.3 - press Save: the status panel lists only the ticked rows, each with
+      //    selected: true and the values the callbacks wrote. Then open "Open (Inline edge
+      //    cases)" and repeat one column-validate, one validateRow and one table-field
+      //    rejection: each still reverts and publishes nothing.
+      function openSelectOnEdit() {
+	      let orderCount = 0;
+	      let plainCount = 0;
+	      let preMountLogged = false;
+	      // The flags the table holds right now, read through the public ctx getter, so a probe
+	      // log names exactly the rows the call left ticked.
+	      const checkedRows = (ctx, table) => {
+		      const out = [];
+		      for (let i = 0; i < 8; i += 1) {
+			      if (ctx.getTableValue(table, 'selected', i) === true) out.push(i);
+		      }
+		      return out;
+	      };
+
+	      const layout = {
+		      columns: 3,
+		      title: 'Select a row on edit',
+		      fields: [
+			      { name: 'orderCount', label: 'pickOrders onChange count', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'orderPayload', label: 'pickOrders last published value (flags stripped)', type: 'text', readonly: true, colspan: 2 },
+			      { name: 'chainReadback', label: 'Chained write (setRowSelected(...).setValue(...))', type: 'text', readonly: true, colspan: 1 },
+			      { name: 'plainCount', label: 'plainRows onChange count', type: 'text', readonly: true, colspan: 2 },
+			      // A4.2 / A4.4: every call here is made outside a table commit, so only the valid one
+			      // ticks a row. One line per call, flags read back through ctx.getTableValue.
+			      { name: 'probeText', label: 'Probe calls (one log line per argument case)', type: 'text', colspan: 3, break: true,
+				      onChange: (ctx) => {
+					      const calls = [
+						      [ 'unknown table', 'noSuchTable', 0, true ],
+						      [ 'table null', null, 0, true ],
+						      [ 'table object', { name: 'pickOrders' }, 0, true ],
+						      [ 'index -1', 'pickOrders', -1, true ],
+						      [ 'index 1.5', 'pickOrders', 1.5, true ],
+						      [ 'index 999', 'pickOrders', 999, true ],
+						      [ 'VALID: row 5', 'pickOrders', 5, true ]
+					      ];
+					      calls.forEach((call) => {
+						      const result = ctx.setRowSelected(call[1], call[2], call[3]);
+						      logLine(`[setRowSelected] ${call[0]} (expected: no effect)`, {
+							      call: `${String(call[1])} #${String(call[2])}`,
+							      returnedDialog: result === lastHost,
+							      checkedRows: checkedRows(ctx, 'pickOrders')
+						      });
+					      });
+				      } },
+
+			      { name: 'pickOrders', label: 'pickOrders (readonly + selectable + search; a published qty of 13 is rejected)', type: 'table', colspan: 3, break: true,
+				      readonly: true, selectable: true, search: true, maxHeight: 210,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 80 },
+					      // A2 / A6.2: the callback does nothing but select (>= 5) or clear, so a rejected
+					      // publication has no other write to leave behind.
+					      { name: 'qty', label: 'Qty (selects at >= 5)', type: 'integer', width: 110, readonly: false,
+						      onChange: (ctx) => ctx.setRowSelected(ctx.table, ctx.rowIndex, Number(ctx.value) >= 5) },
+					      // A1.2: the return value chains into setValue in the same statement.
+					      { name: 'chain', label: 'Chain (setter + setValue)', type: 'text', width: 150, readonly: false,
+						      onChange: (ctx) => ctx.setRowSelected(ctx.table, ctx.rowIndex, true)
+							      .setValue('chainReadback', `row ${ctx.rowIndex}: ${String(ctx.value)}`) },
+					      // A6.1: writes 0 back over the edit, then selects - the published rows end up equal
+					      // to the baseline, so only the selection is left to dirty the dialog.
+					      { name: 'restore', label: 'Restore (writes 0, selects)', type: 'integer', width: 150, readonly: false,
+						      onChange: (ctx) => {
+							      ctx.setTableValue(ctx.table, 'restore', 0, ctx.rowIndex);
+							      ctx.setRowSelected(ctx.table, ctx.rowIndex, true);
+						      } },
+					      // A5.1 / A5.2: the same two writes in opposite orders; both must survive.
+					      { name: 'flagFirst', label: 'Flag then cell', type: 'text', width: 100, readonly: false,
+						      onChange: (ctx) => {
+							      ctx.setRowSelected(ctx.table, ctx.rowIndex, true);
+							      ctx.setTableValue(ctx.table, 'echo', `flag first: ${String(ctx.value)}`, ctx.rowIndex);
+						      } },
+					      { name: 'cellFirst', label: 'Cell then flag', type: 'text', width: 100, readonly: false,
+						      onChange: (ctx) => {
+							      ctx.setTableValue(ctx.table, 'echo', `cell first: ${String(ctx.value)}`, ctx.rowIndex);
+							      ctx.setRowSelected(ctx.table, ctx.rowIndex, true);
+						      } },
+					      { name: 'echo', label: 'Echo (last write)', type: 'text', width: 130 },
+					      // A4.3: a column resolver runs before the rows are mounted, so the call there
+					      // returns without effect and the table opens with exactly the seeded flags.
+					      { name: 'note', label: 'Note (visible resolver probes the pre-mount call)', type: 'text', width: 150,
+						      visible: (ctx) => {
+							      if (!preMountLogged) {
+								      preMountLogged = true;
+								      const before = ctx.getTableValue('pickOrders', 'selected', 0) === true;
+								      const result = ctx.setRowSelected('pickOrders', 0, true);
+								      const after = ctx.getTableValue('pickOrders', 'selected', 0) === true;
+								      logLine('[setRowSelected] pre-mount call from a visible resolver (expected: no effect)', {
+									      call: "setRowSelected('pickOrders', 0, true)",
+									      row0SelectedBefore: before,
+									      row0SelectedAfter: after,
+									      returnedSomething: result != null
+								      });
+							      }
+							      return true;
+						      } }
+				      ],
+				      // The one marker value: a published qty of 13 is rejected AFTER the column callback
+				      // already ran, so a selection it made rolls back with the cell.
+				      validate: (rows) => (Array.isArray(rows) ? rows : []).every((row) => Number(row.qty) !== 13),
+				      onChange: (ctx) => {
+					      orderCount += 1;
+					      ctx.setValue('orderCount', String(orderCount));
+					      // ctx.value is exactly what this table published: no `selected` key, no blank row.
+					      ctx.setValue('orderPayload', JSON.stringify(ctx.value));
+				      } },
+
+			      // A4.1: inline columns WITHOUT `selectable`, so the setter is a no-op here.
+			      { name: 'plainRows', label: 'plainRows (inline, NOT selectable)', type: 'table', colspan: 3, break: true,
+				      readonly: true, maxHeight: 140,
+				      columns: [
+					      { name: 'code', label: 'Code', type: 'text', width: 100 },
+					      { name: 'qty', label: 'Qty (calls the setter on itself)', type: 'integer', width: 200, readonly: false,
+						      onChange: (ctx) => {
+							      const result = ctx.setRowSelected(ctx.table, ctx.rowIndex, true);
+							      logLine('[setRowSelected] not selectable (expected: no effect, no error)', {
+								      call: `${String(ctx.table)} #${String(ctx.rowIndex)}`,
+								      returnedDialog: result === lastHost
+							      });
+						      } }
+				      ],
+				      onChange: (ctx) => {
+					      plainCount += 1;
+					      ctx.setValue('plainCount', String(plainCount));
+				      } }
+		      ],
+		      buttons: [
+			      { label: 'OK (Save)', result: 1, primary: true },
+			      { label: 'Cancel' }
+		      ],
+	      };
+
+	      const data = {
+		      orderCount: '0',
+		      orderPayload: '(no publication yet)',
+		      chainReadback: '(no chained write yet)',
+		      plainCount: '0',
+		      probeText: '',
+		      // O-02 and O-04 open ticked while O-01 does not, so the pre-mount call's logged
+		      // false/false pair is visible in the table too.
+		      pickOrders: [
+			      { code: 'O-01', qty: 2, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'dock' },
+			      { code: 'O-02', qty: 7, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'yard', selected: true },
+			      { code: 'O-03', qty: 3, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'depot' },
+			      { code: 'O-04', qty: 8, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'dock', selected: true },
+			      { code: 'O-05', qty: 1, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'yard' },
+			      { code: 'O-06', qty: 6, chain: '', restore: 0, flagFirst: '', cellFirst: '', echo: '', note: 'depot' }
+		      ],
+		      plainRows: [ { code: 'P-01', qty: 1 }, { code: 'P-02', qty: 2 } ]
+	      };
+	      openDemo(layout, data);
+	      // A4.5: the modal backdrop covers the page, so this is fired from the DevTools console
+	      // while the dialog is open - the dialog's own ctx member, with no field write involved.
+	      window.nsdProbeSetRowSelected = function (table, idx, flag) {
+		      const ctx = lastHost ? lastHost._buildCtx() : null;
+		      if (!ctx) {
+			      logLine('[nsdProbeSetRowSelected] no open dialog', {});
+			      return null;
+		      }
+		      const result = ctx.setRowSelected(table, idx, flag);
+		      logLine(`[nsdProbeSetRowSelected] ${String(table)} #${String(idx)} -> ${String(flag)}`, {
+			      returnedDialog: result === lastHost,
+			      checkedRows: checkedRows(ctx, 'pickOrders')
+		      });
+		      return result;
+	      };
+      }
+
       document.getElementById('openBtn').addEventListener('click', function () { open(false); });
       document.getElementById('viewBtn').addEventListener('click', function () { open(true); });
       document.getElementById('tableOnlyBtn').addEventListener('click', function () { openTableOnly(); });
@@ -1044,6 +1263,7 @@
       document.getElementById('edgeBtn').addEventListener('click', function () { openEdge(); });
       document.getElementById('bothBtn').addEventListener('click', function () { openBoth(); });
       document.getElementById('liveChangeBtn').addEventListener('click', function () { openLiveChange(); });
+      document.getElementById('selectOnEditBtn').addEventListener('click', function () { openSelectOnEdit(); });
     });
   </script>
 </body>
