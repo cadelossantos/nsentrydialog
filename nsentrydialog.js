@@ -2761,18 +2761,21 @@ define([], function () {
     this._inlinePublication = true;
     this._fieldChangeVisited = new Set();
     this._holdTableGuard(tableName);
+    // One cleanup boundary for the whole publication: an exception escaping the
+    // row write must not leave the guard's staged rows, the rollback snapshot, the
+    // pending selection or the publication marker behind for a later gesture.
     try {
-      this._writeTableRowCommit($row, cfg, nextEntry, prevEntry, $field, rowIndex, {
-        rerender: false,
-        noDispatch: true,
-        markDirty: false,
-        tableName: tableName,
-      });
-    } finally {
-      this._releaseTableGuard(tableName);
-      this._tableStagedRows[String(tableName)] = null;
-    }
-    try {
+      try {
+        this._writeTableRowCommit($row, cfg, nextEntry, prevEntry, $field, rowIndex, {
+          rerender: false,
+          noDispatch: true,
+          markDirty: false,
+          tableName: tableName,
+        });
+      } finally {
+        this._releaseTableGuard(tableName);
+        this._tableStagedRows[String(tableName)] = null;
+      }
       // The single publication of this edit, after the callback returned. A rejected
       // publish consumes the snapshot to roll back.
       if ($field.length) this._dispatchTableFieldChange(tableName);
