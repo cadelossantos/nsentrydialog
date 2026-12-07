@@ -241,7 +241,7 @@ checkbox click), merged over that row's committed value, so static, hidden
 (`visible: false`) and unrendered columns keep their values. Enter commits a live
 text / number / date cell and leaves focus in that cell - a native `change` and
 the Enter fallback are idempotent, so the edit gets one publication attempt, and
-the table's `onChange` fires only when that commit changes the table's flagless
+the table's `onChange` fires only when that commit changes the table's published
 value (see the order list below; zero times otherwise). Enter only commits a
 control whose **displayed** value differs from its last accepted value - the
 value it was rendered with, or what the last commit or revert on that cell left
@@ -278,12 +278,15 @@ Order of an inline commit and its single publication:
    publication stays inside the callback's gesture, so a field the callback
    already wrote does not run its own `onChange` a second time, and a
    `reloadOptions` for another table publishes that table once as well. "Exactly
-   once" is for a commit that changes the table's **value** - its rows without the
-   `selected` flags. A commit that leaves that value as it was, because the
-   callback wrote the edit back to its previous value or because only the
-   selection changed, publishes **nothing**: no field `validate`, no
-   summary/dependents and no table `onChange` run, while a selection it wrote
-   still marks the dialog dirty (see **Dirty tracking**).
+   once" is for a commit that changes the table's **published value** - its rows
+   with the blank ones dropped and, on a `selectable` table only, with the
+   `selected` flags stripped. On a table that is not selectable a `selected`
+   column is an ordinary value, so a commit that changes one of its cells does
+   change the published value and does fire `onChange`. A commit that leaves that
+   value as it was, because the callback wrote the edit back to its previous
+   value or because only the selection changed, publishes **nothing**: no field
+   `validate`, no summary/dependents and no table `onChange` run, while a
+   selection it wrote still marks the dialog dirty (see **Dirty tracking**).
 
 Two different rejections, at two different points of that order:
 
